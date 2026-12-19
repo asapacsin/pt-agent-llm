@@ -1,0 +1,2 @@
+# Install PyTorch from https://pytorch.org/get-started/locally/ to match your CUDA runtime.
+-e .[train]

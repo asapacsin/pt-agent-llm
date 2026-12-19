@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+data/train.jsonl
+data/validation.jsonl
+data/test.jsonl
+data/preferences.jsonl
+data/pilot.jsonl
+outputs/
+*.safetensors
+*.bin

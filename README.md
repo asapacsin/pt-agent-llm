@@ -1,0 +1,50 @@
+# PT-Agent-LLM
+
+Script-driven experiments for first-attempt hotel availability tool calls in European Portuguese, with English and Traditional Chinese comparison cases. The supported read-only tool is `search_hotel(city, check_in, check_out, guests)`. The current project is an experiment harness, not evidence that a model already reaches 95%.
+
+## Environment
+
+The data preparation, schema checks, scoring utilities and unit tests run on CPU with Python 3.10+ and PyYAML. Model inference/training uses PyTorch, Transformers and PEFT. A GPU is not required by the code: `--cpu` selects full-precision CPU mode for small/local models and smoke runs. The 4B experiment on CPU can be slow and needs substantial RAM. For an RTX 4090/5090 experiment, install the PyTorch build matching the installed CUDA driver using the official PyTorch selector, then install `python -m pip install -e '.[train,cuda4]'`. Linux 4-bit QLoRA requires bitsandbytes, which is kept out of the CPU-only training extra. CUDA fit and throughput still need measurement on the target card.
+
+The YAML currently uses the named model's `main` revision as a convenient initial setting. Before a scored experiment, replace it with an immutable Hugging Face commit SHA. Every run records the resolved model revision, tokenizer class, chat-template digest, library versions, seed, device, peak CUDA memory and elapsed time beside its adapter.
+
+## Pilot and independent data
+
+The checked-in cases are a 30-scenario diagnostic pilot; their three translations produce 90 rows but not 90 independent scenarios. Convert and check them with:
+
+```bash
+python scripts/prepare_data.py
+python -m unittest discover -s tests -v
+```
+
+Before training, supply independently authored JSONL datasets as specified in [data/README.md](data/README.md). Each row's schema and evaluation contract are in [eval/README.md](eval/README.md). Check sample sizes and group leakage with:
+
+```bash
+python scripts/prepare_data.py --require-full
+```
+
+The full experiment targets 1,600 valid searches and 400 controls for training, 300 plus 100 for validation, and 400 plus 100 for the untouched test. All variants of a scenario and its translations stay in one split. Add native-speaker review and dataset provenance before reporting target-language results.
+
+## Training branches
+
+All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. The simulator is local parsing and scoring code; it does not execute a hotel search.
+
+```bash
+python scripts/train_sft.py --config configs/experiment.yaml
+python scripts/evaluate.py --config configs/experiment.yaml --run sft --split validation --language all
+python scripts/evaluate.py --config configs/experiment.yaml --run sft --split train --language all
+python scripts/build_hard_training.py --config configs/experiment.yaml
+python scripts/train_sft.py --config configs/experiment.yaml --continue-training --data data/hard_train.jsonl
+python scripts/build_preferences.py --config configs/experiment.yaml --adapter outputs/sft
+python scripts/train_dpo.py --config configs/experiment.yaml
+python scripts/train_simpo.py --config configs/experiment.yaml
+python scripts/train_grpo.py --config configs/experiment.yaml
+python scripts/evaluate.py --config configs/experiment.yaml --run all --split test --language all
+python scripts/compare_results.py --config configs/experiment.yaml --split test
+```
+
+Each branch starts from its specified checkpoint; DPO, SimPO and GRPO start from `outputs/sft`. Continued SFT cases and preference pairs are mined only from errors on the train split. GRPO trains only on complete-call requests: no-call prompts remain in SFT and evaluation until a semantic reply judge is validated. Set data, seed, compute budget and adapter options in the YAML. Keep runs and final test access separate during model selection.
+
+Evaluation metrics require exactly one correct tool call for a valid search and zero calls for controls. The automatic control score only verifies that a reply exists; it flags semantic review as required. Review no-call answers separately. For a 400-case independent pt-PT search test, report exact counts and a one-sided exact binomial confidence bound; 388/400 is the minimum count for a lower bound of at least 95%. The included pilot cannot establish 95%.
+
+See the [research review](research%20direction%20reveiw.md) and its [evidence matrix](research/evidence-matrix.csv) for the literature basis and known limitations.

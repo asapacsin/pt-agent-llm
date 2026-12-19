@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pt-agent-llm"
+version = "0.1.0"
+description = "Reproducible multilingual hotel tool-calling experiments"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6.0,<7"]
+
+[project.optional-dependencies]
+train = [
+  "torch>=2.6",
+  "transformers>=4.51,<5",
+  "peft>=0.15.2,<1",
+  "numpy>=1.26",
+]
+cuda4 = ["bitsandbytes>=0.45.5; platform_system == 'Linux'"]
+dev = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+include = ["pt_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

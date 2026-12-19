@@ -1,0 +1,37 @@
+model:
+  id: Qwen/Qwen3-4B-Instruct-2507
+  revision: main # Replace with a Hugging Face commit SHA before a scored run.
+  trust_remote_code: false
+  load_in_4bit: true
+  lora_r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+data:
+  pilot_csv: eval/cases.csv
+  train: data/train.jsonl
+  validation: data/validation.jsonl
+  test: data/test.jsonl
+  preferences: data/preferences.jsonl
+  max_train_examples: 0 # 0 means all; useful for controlled budgets.
+training:
+  output_dir: outputs
+  seed: 17
+  max_length: 2048
+  max_new_tokens: 256
+  learning_rate: 0.00002
+  batch_size: 1
+  gradient_accumulation_steps: 8
+  epochs: 2
+  logging_steps: 5
+  save_steps: 50
+  beta: 0.1
+  simpo_gamma: 0.5
+  grpo_samples: 4
+  grpo_temperature: 0.8
+  max_steps: 0
+evaluation:
+  languages: [pt-PT, en, zh-TW]
+  split: test
+  one_sided_confidence: 0.95
+  target_accuracy: 0.95

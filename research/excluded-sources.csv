@@ -1,0 +1,40 @@
+citation_id,title_or_url,stage,reason
+2026.acl-long.1962,Empowering Multi-Turn Tool-Integrated Agentic Reasoning with Group Turn Policy Optimization,abstract,Math and program reasoning with code execution
+2026.findings-acl.1428,TSPO: Breaking the Double Homogenization Dilemma in Multi-turn Search Policy Optimization,abstract,Search QA only
+2026.findings-emnlp.1480,ClinTraceBench: Source-Verifiable Longitudinal Clinical Reasoning over EHR-Derived Dialogues,abstract,Clinical reasoning without a booking or dialogue tool evaluation
+bfcl,https://raw.githubusercontent.com/ShishirPatil/gorilla/main/berkeley-function-call-leaderboard/README.md,screening,General harness only. No local Portuguese evaluation.
+demo,https://raw.githubusercontent.com/QwenLM/Qwen-Agent/main/examples/assistant_qwen3.5.py,screening,Example uses Qwen3.5-Plus or 397B.
+q2,https://huggingface.co/Qwen/Qwen3.5-2B/raw/main/README.md,screening,Model card unavailable
+q4,https://huggingface.co/Qwen/Qwen3.5-4B/raw/main/README.md,screening,Model card unavailable
+pt,https://huggingface.co/datasets/jgalego/bfcl-pt-pt/raw/main/README.md,screening,Dataset card unavailable
+amalia,https://huggingface.co/jgalego/amalia-desenrasca-9b/raw/main/README.md,screening,Model card unavailable
+2025.findings-acl.1107,PEToolLLM: Towards Personalized Tool Learning in Large Language Models,scope,History-based personalization
+2025.findings-emnlp.882,TTPA: Token-level Tool-use Preference Alignment Training Framework with Fine-grained Evaluation,scope,Token-level multi-turn preference data outside the comparison
+2025.naacl-long.64,Little Giants: Synthesizing High-Quality Embedding Data at Scale,scope,Embedding training
+2025.naacl-industry.8,Learning LLM Preference over Intra-Dialogue Pairs: A Framework for Utterance-level Understandings,scope,Utterance classification
+2026.acl-long.1736,ToolOmni: Enabling Open-World Tool Use via Agentic learning with Proactive Retrieval and Grounded Execution,scope,Open-world retrieval
+2026.acl-industry.88,Ada-RS: Adaptive Rejection Sampling for Selective Thinking,scope,Selective reasoning length
+2026.emnlp-main.173,OffSeeker: Online Reinforcement Learning Is Not All You Need for Deep Research Agents,scope,Deep research trajectories
+2026.emnlp-main.900,ProbeTQA: Verifiable Table Question Answering via Multi-Round Executable Probing,scope,Table reasoning
+2026.emnlp-main.1102,SecOPD: Mitigating Adaptive Prompt Injections by On-Policy Distillation,scope,Prompt injection defense
+2026.emnlp-main.2101,PA3: Policy-Aware Agent Alignment through Chain-of-Thought,scope,Policy adherence with reasoning trajectories
+2026.emnlp-main.2634,"Teach the Magnitude, Not the Direction: Verifier-Anchored Credit Assignment for Multi-Turn Multi-Step LLM Agents",scope,Multi-step credit assignment
+2026.emnlp-industry.117,From Production Traffic to Post-Training: Building a Self-Hosted LLM That Covers the Corporate Request Mix,scope,Merged enterprise experts
+2026.emnlp-industry.237,Multi-Step Tool-Calling over Korean Open Public APIs: A Benchmark and a Data-Synthesis Recipe,scope,Chained public APIs
+2026.findings-acl.419,ToolRM: Towards Agentic Tool-Use Reward Modeling,scope,Learned reward model
+2026.findings-acl.618,Failure makes the agent stronger: Enhancing Accuracy through Structured Reflection for Reliable Tool Interactions,scope,Multi-turn reflection
+2026.findings-acl.898,AdaTooler-V: Adaptive Tool-Use for Images and Videos,scope,Vision
+2026.findings-acl.1388,EMTIR-GRPO: Efficient Multi-Tool Augmented Large Language Models via Reinforcement Learning,scope,Multi-tool costs
+2026.findings-emnlp.222,Skill or Skip? Learning Selective Skill Invocation in Agentic Tasks via Dual-Granularity Preference Learning,scope,Skill activation in agent trajectories
+2026.findings-emnlp.238,Asymmetric On-Policy Distillation: Bridging Exploitation and Imitation at the Token Level,scope,Teacher-guided reasoning
+2026.findings-emnlp.285,SciOrch: Learning to Orchestrate Expert LLMs for Solving Frontier Multimodal Scientific Reasoning Tasks,scope,Scientific orchestration
+2026.findings-emnlp.459,Can Post-Training Turn LLMs into Good Medical Coders? An Empirical Study of Generative ICD Coding,scope,Clinical coding
+2026.findings-emnlp.1070,GD^2PO: Group-Dynamic Reward-Decoupled Policy Optimization for Mitigating Multi-Reward RL Conflicts,scope,Conflicts between multiple reward dimensions
+2026.findings-emnlp.1203,Action-Level Credit Assignment for Retrieval-Augmented Reasoning,scope,Retrieval credit assignment
+2026.findings-emnlp.1293,"Agent Tools Orchestration Leaks More: Dataset, Benchmark, and Mitigation",scope,Data leakage task
+2026.findings-emnlp.1601,MedCPEnv: A Reproducible Cost-Aware Simulated Hospital for Benchmarking and Training Medical LLM Agents,scope,Clinical simulator
+2026.findings-emnlp.1985,Skill-CDPO: Evolving Agent Tool-Use via Critical Step Preference Optimization,scope,Long trajectory attribution
+2025.acl-long.1566,Magnet: Multi-turn Tool-use Data Synthesis and Distillation via Graph Translation,scope,Multi-turn distillation with 14B model
+2024.emnlp-main.82,Towards Tool Use Alignment of Large Language Models,scope,Safety alignment
+2025.emnlp-main.507,PORTS: Preference-Optimized Retrievers for Tool Selection with Large Language Models,scope,Retriever training
+2025.emnlp-main.1529,LaMDAgent: An Autonomous Framework for Post-Training Pipeline Optimization via LLM Agents,scope,Post-training pipeline selection
