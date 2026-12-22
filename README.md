@@ -63,6 +63,24 @@ To compare checkpoints, evaluate each on the validation split. Evaluated checkpo
 python scripts/evaluate.py --config configs/experiment.yaml --run grpo --split validation --adapter outputs/grpo/checkpoints/step-50
 ```
 
+### Experimental GRPO options
+
+Three options in the YAML are off by default, and their effect on this task has not been measured:
+
+- `grpo_kl_beta` penalizes drift from the SFT adapter.
+- `grpo_reward: graded` gives failed calls partial credit during training. Evaluation stays strict.
+- `grpo_update_epochs` reuses each batch of rollouts for several updates.
+
+To test one, copy the YAML within `configs/`, change that option only, and give the run its own name:
+
+```bash
+python scripts/train_grpo.py --config configs/grpo_kl.yaml --output-name grpo_kl
+python scripts/evaluate.py --config configs/grpo_kl.yaml --run grpo --split validation --adapter outputs/grpo_kl
+python scripts/compare_results.py --config configs/experiment.yaml --split validation --runs sft grpo grpo_kl
+```
+
+Check the no-call rows as well as overall accuracy: GRPO never trains on no-call requests, so it can start calling when it should not.
+
 ### Keeping comparisons fair
 
 Keep runs and final test access separate during model selection.

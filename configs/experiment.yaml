@@ -33,6 +33,11 @@ training:
   simpo_gamma: 0.5
   grpo_samples: 4
   grpo_temperature: 0.8
+  # Experimental GRPO options, off by default. See docs/specs/minimind-training-adoption.md.
+  grpo_kl_beta: 0.0 # Penalty for drifting from the SFT adapter; minimind uses 0.1.
+  grpo_reward: strict # or graded, which gives failed calls partial credit.
+  grpo_update_epochs: 1 # Updates per batch of rollouts; above 1 the ratio is clipped.
+  grpo_clip_epsilon: 0.2 # Used only when grpo_update_epochs is above 1.
   max_steps: 0
 evaluation:
   languages: [pt-PT, en, zh-TW]

@@ -173,7 +173,7 @@ def build_hard_training():
 def train_main(method: str):
     parser = argparse.ArgumentParser(description=f"Train the {method.upper()} experiment branch locally.")
     _config_arg(parser)
-    parser.add_argument("--output-name")
+    parser.add_argument("--output-name", help="Directory name under output_dir; use a new one for each experiment variant.")
     parser.add_argument("--continue-training", action="store_true")
     parser.add_argument("--adapter")
     parser.add_argument("--data")
@@ -188,9 +188,9 @@ def train_main(method: str):
             adapter = str(rooted(config, "outputs/sft"))
         output = train_sft(config, output_name=output_name, adapter=adapter, data_path=args.data, force_cpu=args.cpu, resume=args.resume)
     elif method in ("dpo", "simpo"):
-        output = train_preferences(config, method, force_cpu=args.cpu, resume=args.resume)
+        output = train_preferences(config, method, output_name=output_name, force_cpu=args.cpu, resume=args.resume)
     elif method == "grpo":
-        output = train_grpo(config, force_cpu=args.cpu, resume=args.resume)
+        output = train_grpo(config, output_name=output_name, force_cpu=args.cpu, resume=args.resume)
     else:
         raise ValueError(method)
     print(f"Saved {method} adapter and run metadata to {output}")

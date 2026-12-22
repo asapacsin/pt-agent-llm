@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -81,8 +82,11 @@ class TrainingTests(unittest.TestCase):
         return model
 
     def quiet(self, function, *args, **kwargs):
-        with contextlib.redirect_stdout(io.StringIO()):
-            return function(*args, **kwargs)
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            try:
+                return function(*args, **kwargs)
+            finally:
+                self.printed = stream.getvalue()
 
     def grads(self, model):
         return {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
@@ -206,6 +210,7 @@ class TrainingTests(unittest.TestCase):
         with mock.patch.object(train, "encode_prompt", lambda _, row: PROMPT + [2 + order[row["id"]] % 10] * (order[row["id"]] % 3)), \
                 mock.patch.object(train, "encode_target", lambda _, row: [2 + (order[row["id"]] * 7 + i) % 10 for i in range(1 + order[row["id"]] % 4)] + [EOS]), \
                 mock.patch.object(train, "score_prediction", lambda prediction, _: {"pass": len(prediction["content"]) % 2 == 0}), \
+                mock.patch.object(train, "graded_reward", lambda prediction, _: 0.125 * (len(prediction["content"]) % 4)), \
                 mock.patch.object(Trainer, "backward", counted):
             if method == "sft":
                 return self.quiet(train.train_sft, config, force_cpu=True, resume=resume)
@@ -309,6 +314,79 @@ class TrainingTests(unittest.TestCase):
         self.run_method("sft", "keep", resume=True, save_total_limit=1)
         self.assertEqual({"step-2", "step-12"}, {path.name for path in checkpoints.iterdir()})
 
+    # Experimental GRPO options.
+
+    def test_clipped_loss_matches_default_at_ratio_one_and_stops_past_the_clip(self):
+        torch = self.torch
+        mask, advantages = torch.tensor([[1.0, 1.0], [1.0, 0.0]]), torch.tensor([1.0, -1.0])
+        values = torch.tensor([[-1.0, -3.0], [-4.0, 0.0]])
+
+        def gradient(**options):
+            logps = values.clone().requires_grad_()
+            train.grpo_loss(logps, mask, advantages, **options).backward()
+            return logps.grad
+
+        torch.testing.assert_close(gradient(), gradient(old=values))
+        # Already moved past the clip in the rewarded direction: no further push.
+        past = gradient(old=values - torch.tensor([[1.0, 0.0], [-1.0, 0.0]]))
+        self.assertEqual([0.0, 0.0], [past[0, 0].item(), past[1, 0].item()])
+        self.assertNotEqual(0.0, past[0, 1].item())
+
+    def test_kl_penalty_pulls_toward_the_reference(self):
+        torch = self.torch
+        logps = torch.tensor([[-1.0, -3.0]], requires_grad=True)
+        reference = torch.tensor([[-2.0, -2.0]])
+        loss = train.grpo_loss(logps, torch.ones(1, 2), torch.zeros(1), reference=reference, kl_beta=0.5)
+        self.assertAlmostEqual(0.5 * ((math.exp(-1) + 1 - 1) + (math.exp(1) - 1 - 1)) / 2, loss.item(), places=6)
+        loss.backward()
+        self.assertGreater(logps.grad[0, 0], 0)  # Descent lowers a token above the reference...
+        self.assertLess(logps.grad[0, 1], 0)  # ...and raises one below it.
+
+    def test_kl_option_reduces_drift(self):
+        free, held = (self.log(self.run_method("grpo", f"kl-{beta}", grpo_kl_beta=beta))[-1]["kl_to_reference"] for beta in (0.0, 10.0))
+        self.assertLess(held, free)
+
+    def test_rollout_reuse_saves_only_between_windows_and_resumes_exactly(self):
+        options = {"grpo_update_epochs": 3, "save_steps": 2, "grpo_kl_beta": 0.1}
+        straight = self.run_method("grpo", "reuse", **options)
+        # Two groups per window and three passes: the ninth pass is inside the second window.
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_method("grpo", "reuse-crash", crash_at=9, **options)
+        self.assertEqual(["step-3"], [path.name for path in (self.root / "reuse-crash/grpo/checkpoints").iterdir()])
+        resumed = self.run_method("grpo", "reuse-crash", resume=True, **options)
+        self.assert_same_weights(straight, resumed)
+        self.assertEqual(self.log(straight), self.log(resumed))
+        rows = self.log(straight)
+        self.assertEqual(0, len(rows) % 3)
+        self.assertIsNone(rows[0]["clip_fraction"])
+        self.assertTrue(all(0 <= row["clip_fraction"] <= 1 for index, row in enumerate(rows) if index % 3))
+        self.assertGreater(max(row["clip_fraction"] or 0 for row in rows), 0)
+
+    def test_max_steps_can_end_inside_a_window(self):
+        output = self.run_method("grpo", "reuse-max", grpo_update_epochs=3, max_steps=4, save_steps=1)
+        self.assertEqual(4, len(self.log(output)))
+        resumed = self.run_method("grpo", "reuse-max", grpo_update_epochs=3, max_steps=4, save_steps=1, resume=True)
+        self.assertEqual(4, json.loads((resumed / "run_metadata.json").read_text())["metrics"]["optimizer_steps"])
+
+    def test_graded_reward_trains_on_all_wrong_groups_and_keeps_strict_reporting(self):
+        # An even content length passes; force every group to fail strictly.
+        with mock.patch.object(train, "parse_generated", lambda text: {"calls": [], "content": text + "x" * (len(text) % 2 == 0)}):
+            strict = self.run_method("grpo", "wrong-strict", epochs=1)
+            self.assertIn("made no updates", self.printed)
+            graded = self.run_method("grpo", "wrong-graded", epochs=1, grpo_reward="graded")
+        self.assertEqual(0, json.loads((strict / "run_metadata.json").read_text())["metrics"]["optimizer_steps"])
+        rows = self.log(graded)
+        self.assertGreater(len(rows), 0)
+        for row in rows:
+            self.assertEqual(0, row["strict_pass_rate"])
+            self.assertGreater(row["mean_reward"], 0)
+            self.assertEqual(0, sum(counts["mixed"] for counts in row["groups"].values()))
+
+    def test_invalid_grpo_options_are_rejected(self):
+        for options in ({"grpo_reward": "partial"}, {"grpo_kl_beta": -1}, {"grpo_update_epochs": 0}, {"grpo_clip_epsilon": 0}):
+            with self.subTest(options), self.assertRaises(ValueError):
+                self.run_method("grpo", "invalid", **options)
+
     def test_grpo_log_reports_groups_and_reference_drift(self):
         output = self.run_method("grpo", "grpolog", gradient_accumulation_steps=1)
         rows = self.log(output)
@@ -323,6 +401,14 @@ class TrainingTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_output_name_reaches_every_method(self):
+        for method, function in (("sft", "train_sft"), ("dpo", "train_preferences"), ("simpo", "train_preferences"), ("grpo", "train_grpo")):
+            for argv, expected in (([], method), (["--output-name", "variant"], "variant")):
+                with self.subTest(method=method, name=expected), mock.patch.object(cli, function) as called, \
+                        mock.patch.object(sys, "argv", ["train", *argv]), contextlib.redirect_stdout(io.StringIO()):
+                    cli.train_main(method)
+                self.assertEqual(expected, called.call_args.kwargs["output_name"])
+
     def test_every_training_option_is_used(self):
         import yaml
         source = "".join(path.read_text(encoding="utf-8") for path in Path("pt_agent").glob("*.py"))

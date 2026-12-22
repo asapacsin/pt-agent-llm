@@ -106,6 +106,7 @@ class Trainer:
         self.totals: dict[str, float] = {}
         self.logged: dict[str, float] = {}
         self.elapsed = 0.0
+        self._boundary = 0  # Steps at the last point where nothing was half done.
         self.checkpoint: Path | None = None
         self._state: dict[str, Any] | None = None
 
@@ -133,6 +134,7 @@ class Trainer:
             optimizer.load_state_dict(state["optimizer"])
             for name in ("epoch", "position", "order", "steps", "totals", "logged", "elapsed"):
                 setattr(self, name, state[name])
+            self._boundary = self.steps
             _restore_rng(self.torch, state["rng"])
             for partial in self.directory.glob(".step-*.tmp"):
                 shutil.rmtree(partial)
@@ -158,18 +160,18 @@ class Trainer:
 
     def batches(self) -> Iterator[list[int]]:
         """Yield example indices, continuing mid-epoch after a resume."""
-        while self.epoch < self.epochs and not self._reached_max_steps():
+        while self.epoch < self.epochs and not self.reached_max_steps():
             if self.order is None:
                 self.order = self.torch.randperm(self.examples).tolist()
             while self.position < len(self.order):
                 batch = self.order[self.position:self.position + self.batch_size]
                 self.position += len(batch)
                 yield batch
-                if self._reached_max_steps():
+                if self.reached_max_steps():
                     return
             self.epoch, self.position, self.order = self.epoch + 1, 0, None
 
-    def _reached_max_steps(self) -> bool:
+    def reached_max_steps(self) -> bool:
         return bool(self.max_steps) and self.steps >= self.max_steps
 
     def add(self, **values: float) -> None:
@@ -181,10 +183,17 @@ class Trainer:
         (loss / self.accumulation).backward()
         self.pending += 1
 
-    def step_if_due(self, rollout: dict[str, Any] | None = None) -> None:
-        """Update once enough batches are pending, or at the end of an epoch."""
-        if not self.pending or (self.pending < self.accumulation and self.position < len(self.order)):
-            return
+    def due(self, pending: int) -> bool:
+        """Whether enough batches are waiting for an update, or the epoch is over."""
+        return pending > 0 and (pending >= self.accumulation or self.position >= len(self.order))
+
+    def step_if_due(self) -> None:
+        if self.due(self.pending):
+            self.step()
+
+    def step(self, *, rollout: dict[str, Any] | None = None, boundary: bool = True) -> None:
+        """Apply one update. Pass boundary=False while the same rollouts will be reused,
+        which delays saving until a resumed run could continue without them."""
         lr = self.base_lr * lr_factor(self.schedule, self.warmup, self._progress())
         for group in self.optimizer.param_groups:
             group["lr"] = lr
@@ -195,10 +204,16 @@ class Trainer:
         self.elapsed = time.time() - self._clock
         if self.logging_steps and self.steps % self.logging_steps == 0:
             self._log(lr, norm)
-        if rollout and self.rollout_log_steps and self.steps % self.rollout_log_steps == 0:
-            self._append("rollouts.jsonl", {"step": self.steps, **rollout})
-        if self.save_steps and self.steps % self.save_steps == 0:
-            self._save_checkpoint()
+        if boundary or self.reached_max_steps():
+            previous, self._boundary = self._boundary, self.steps
+            if rollout and self._crossed(self.rollout_log_steps, previous):
+                self._append("rollouts.jsonl", {"step": self.steps, **rollout})
+            if self._crossed(self.save_steps, previous):
+                self._save_checkpoint()
+
+    def _crossed(self, interval: int, previous: int) -> bool:
+        """Whether a multiple of the interval was reached since the previous boundary."""
+        return bool(interval) and self.steps // interval > previous // interval
 
     def _progress(self) -> float:
         # Counted in examples because GRPO skips groups, so its step count is unknown.
@@ -226,13 +241,13 @@ class Trainer:
             row.update({
                 "mean_reward": ratio("reward", "rollouts"), "strict_pass_rate": ratio("passed", "rollouts"),
                 "mean_completion_length": ratio("tokens", "rollouts"), "truncation_rate": ratio("truncated", "rollouts"),
-                "kl_to_reference": ratio("kl", "kl_tokens"), "groups": self.group_counts(window),
+                "kl_to_reference": ratio("kl", "kl_tokens"), "clip_fraction": ratio("clipped", "reused_tokens"), "groups": self.group_counts(window),
             })
         self._append("train_log.jsonl", row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
 
     def group_counts(self, source: dict[str, float] | None = None) -> dict[str, dict[str, int]]:
-        """GRPO groups by language: only mixed groups carry a ranking signal."""
+        """GRPO groups by language and strict outcome."""
         counts: dict[str, dict[str, int]] = {}
         for name, value in (self.totals if source is None else source).items():
             if name.startswith("group:"):
@@ -262,6 +277,9 @@ class Trainer:
     def finish(self, metrics: dict[str, Any]) -> Path:
         """Save the final adapter and the run record."""
         self.elapsed = time.time() - self._clock
+        if not self.steps:
+            print(f"Warning: this {self.method} run made no updates, so the saved adapter equals the starting one. "
+                  "In GRPO this means every group had identical rewards.", flush=True)
         tokens = int(self.totals.get("tokens", 0))
         cuda = self.torch.cuda.is_available()
         self.model.save_pretrained(self.output, selected_adapters=[self.policy])

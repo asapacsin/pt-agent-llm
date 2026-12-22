@@ -116,6 +116,27 @@ def score_prediction(prediction: dict[str, Any], example: dict[str, Any]) -> dic
     return {"pass": True, "error": "", "field_errors": [], "semantic_review_required": True}
 
 
+def graded_reward(prediction: dict[str, Any], example: dict[str, Any]) -> float:
+    """Training-only partial credit for a complete search; never an evaluation metric.
+
+    A pass scores 1. A single well-formed search_hotel call that fails scores
+    0.125 per exactly correct argument, less 0.125 per unexpected one, so it can
+    reach at most 0.375. Everything else scores 0.
+    """
+    if example["expected_action"] != "call":
+        raise ValueError("graded_reward is defined only for complete searches")
+    if score_prediction(prediction, example)["pass"]:
+        return 1.0
+    calls = prediction.get("calls")
+    if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict) or calls[0].get("name") != TOOL_NAME:
+        return 0.0
+    args, expected = calls[0].get("arguments"), example["expected_call"]
+    if not isinstance(args, dict):
+        return 0.0
+    correct = sum(key in args and type(args[key]) is type(value) and args[key] == value for key, value in expected.items())
+    return max(0.0, 0.125 * (correct - len(args.keys() - expected.keys())))
+
+
 def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     groups: dict[str, Counter[str]] = {}
     for row in records:

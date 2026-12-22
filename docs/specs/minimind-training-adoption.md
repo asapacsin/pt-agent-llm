@@ -1,6 +1,6 @@
 # Spec: adopting training-loop features from minimind
 
-Status: phases 1 and 2 are implemented; phase 3 is proposed.
+Status: phases 1 and 2 are implemented. The phase 3 options are implemented and off by default; none has been evaluated on Qwen3-4B.
 Source reviewed: [jingyaogong/minimind](https://github.com/jingyaogong/minimind) at commit `6c774d858ac7069e89c45c9968420438df8d0bb8` (Apache-2.0).
 
 ## Verdict
@@ -83,7 +83,7 @@ Keep the newest `save_total_limit` checkpoints, plus any that have been evaluate
 
 **2.2 Schedule.** Add `lr_schedule: constant | cosine` and `warmup_ratio`. Cosine decays to 10% of the base rate, as in minimind. Total steps must respect `max_steps`. Progress is measured in examples consumed, because skipped GRPO groups make its step count unpredictable. The default stays `constant` until cosine is shown to help on validation.
 
-**2.3 Logging.** Append to `outputs/<run>/train_log.jsonl` every `logging_steps` optimizer steps: step, loss, learning rate, gradient norm, tokens per second and peak memory. GRPO adds mean reward, strict pass rate, mean completion length, truncation rate, KL to the reference (estimated on mixed groups, at the cost of one extra forward pass each), and counts of **all-correct, mixed and all-wrong groups by language**. The research review already asks for those group counts, and today only their all-correct plus all-wrong total is saved.
+**2.3 Logging.** Append to `outputs/<run>/train_log.jsonl` every `logging_steps` optimizer steps: step, loss, learning rate, gradient norm, tokens per second and peak memory. GRPO adds mean reward, strict pass rate, mean completion length, truncation rate, KL to the reference (estimated on groups that are trained on, at the cost of one extra forward pass each), and counts of **all-correct, mixed and all-wrong groups by language**. The research review already asks for those group counts, and today only their all-correct plus all-wrong total is saved.
 
 Every `rollout_log_steps`, also write one prompt's completions, parsed calls and rewards to `rollouts.jsonl`. minimind uses SwanLab for tracking. We use local files, because this project runs without network services.
 
@@ -100,9 +100,9 @@ These are covered by `tests/test_training.py`. With the default schedule and `ba
 
 ## Phase 3: GRPO experiments
 
-Each item is a config option, off by default, and compared with phase 1 GRPO using the same data, seed and compute budget.
+Each item is a config option, off by default, to be compared with phase 1 GRPO using the same data, seed and compute budget.
 
-**3.1 KL anchor.** Add `grpo_kl_beta` (minimind uses 0.1). With `d = ref_logp - logp` per token, add `beta * (exp(d) - d - 1)` to the loss. Reuse the frozen `sft_reference` adapter that DPO already sets up, rather than loading a second model as minimind does. This matters here because GRPO sees only prompts that need a call, so nothing in its reward stops it drifting toward calling on no-call requests.
+**3.1 KL anchor.** Add `grpo_kl_beta` (minimind uses 0.1). With `d = ref_logp - logp` per token, add `beta * (exp(d) - d - 1)` to the loss. Reuse the frozen `sft_reference` adapter that DPO already sets up, rather than loading a second model as minimind does. This matters here because GRPO sees only prompts that need a call, so nothing in its reward stops it drifting toward calling on no-call requests. The penalty is measured on those same call prompts, so it limits that drift only indirectly; the false-call check below is still needed.
 
 **3.2 Graded reward.** Add `grpo_reward: strict | graded`. With strict 0/1 rewards, a group that is all right or all wrong teaches nothing. Graded reward separates the all-wrong groups:
 
@@ -114,13 +114,15 @@ Each item is a config option, off by default, and compared with phase 1 GRPO usi
 
 A failed call can score at most 0.375. `score_prediction` is unchanged and remains the only evaluation metric. Do not copy minimind's rewards for text length, thinking length, or finding the answer as a substring; those can be gamed and do not measure this task.
 
-Known risk: group normalization discards absolute size, so in an all-wrong group the least-wrong call is reinforced as strongly as a correct one would be. That is why strict stays the default.
+Groups with identical rewards are still skipped. Known risk: group normalization discards absolute size, so in an all-wrong group the least-wrong call is reinforced as strongly as a correct one would be. That is why strict stays the default.
 
-**3.3 Rollout reuse.** Add `grpo_update_epochs`, default 1. At 1, keep the phase 1 loss. Above 1, restore the clipped loss, this time per token: collect one accumulation window of prompts, store its log-probabilities, and take that many optimizer steps on it.
+**3.3 Rollout reuse.** Add `grpo_update_epochs`, default 1. At 1, keep the phase 1 loss. Above 1, restore the clipped loss, this time per token: collect one accumulation window of prompts, store its log-probabilities, and take that many optimizer steps on it. The first pass supplies the old log-probabilities, so no extra forward is needed. Checkpoints are written only between windows. With `max_steps` set, reuse means fewer prompts are sampled for the same number of updates.
 
-**CISPO is deferred.** At a ratio of 1 its gradient equals GRPO's, so adding it now would change nothing. minimind's default in-process engine has the same property, since it samples from the live weights. Revisit only if logs from runs with `grpo_update_epochs > 1` show the clip is often active.
+**CISPO is deferred.** At a ratio of 1 its gradient equals GRPO's, so adding it now would change nothing. minimind's default in-process engine has the same property, since it samples from the live weights. Revisit only if logs from runs with `grpo_update_epochs > 1` show the clip is often active; `train_log.jsonl` reports this as `clip_fraction`.
 
 **Acceptance**
+
+The first two are covered by the test suite. The third needs a GPU and the independent datasets.
 
 - KL is 0 at the first step and positive after an update.
 - Tests cover every row of the reward table, and assert that no failing call scores as high as a passing one.

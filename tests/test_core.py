@@ -1,7 +1,7 @@
 import unittest
 
 from pt_agent.data import ensure_disjoint_scenarios, pilot_rows
-from pt_agent.scoring import one_sided_cp_lower, parse_generated, score_prediction
+from pt_agent.scoring import graded_reward, one_sided_cp_lower, parse_generated, score_prediction
 
 
 class CoreTests(unittest.TestCase):
@@ -32,6 +32,34 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(score_prediction(multiple, row)["pass"])
         control = self.by_id["withdrawn:pt-PT"]
         self.assertFalse(score_prediction({"calls": [{"name": "search_hotel", "arguments": {}}], "content": ""}, control)["pass"])
+
+    def test_graded_reward_never_ranks_a_failure_near_a_pass(self):
+        row = self.by_id["explicit-1:pt-PT"]
+        right = row["expected_call"]
+
+        def reward(*calls):
+            prediction = {"calls": list(calls), "content": ""}
+            value = graded_reward(prediction, row)
+            self.assertEqual(value == 1.0, score_prediction(prediction, row)["pass"])
+            self.assertTrue(value == 1.0 or value <= 0.375)
+            return value
+
+        def call(arguments, name="search_hotel"):
+            return {"name": name, "arguments": arguments}
+
+        self.assertEqual(1.0, reward(call(right)))
+        self.assertEqual(0.375, reward(call({**right, "guests": "2"})))
+        self.assertEqual(0.375, reward(call({**right, "extra": 1})))
+        self.assertEqual(0.25, reward(call({"city": right["city"], "guests": right["guests"]})))
+        self.assertEqual(0.0, reward(call({"a": 1, "b": 2, "city": right["city"]})))
+        self.assertEqual(0.0, reward(call({})))
+        self.assertEqual(0.0, reward(call(right, name="book_hotel")))
+        self.assertEqual(0.0, reward(call([1])))
+        self.assertEqual(0.0, reward(None))
+        self.assertEqual(0.0, reward())
+        self.assertEqual(0.0, reward(call(right), call(right)))
+        with self.assertRaises(ValueError):
+            graded_reward({"calls": [], "content": "x"}, self.by_id["withdrawn:pt-PT"])
 
     def test_non_call_semantics_are_flagged_for_human_review(self):
         row = self.by_id["missing-city:pt-PT"]

@@ -11,7 +11,7 @@ from typing import Any
 from .config import rooted
 from .data import read_jsonl
 from .model import disable_dropout, encode_prompt, encode_target, load_model, require_ml, seed_everything
-from .scoring import parse_generated, score_prediction
+from .scoring import graded_reward, parse_generated, score_prediction
 from .trainer import Trainer
 
 REFERENCE = "sft_reference"
@@ -63,14 +63,31 @@ def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int
     return sequence_logprobs(model, [(prompt_ids, completion) for completion in completions], pad_id)
 
 
-def grpo_loss(logps, mask, advantages):
+def grpo_loss(logps, mask, advantages, *, old=None, clip_epsilon: float = 0.2, reference=None, kl_beta: float = 0.0):
     """Policy-gradient loss: token mean per completion, then mean over the group.
 
-    Each rollout is used for one update from the policy that sampled it, so the
-    importance ratio is always 1 and PPO clipping would have no effect.
+    Without `old`, the rollout is used for a single update from the policy that
+    sampled it, so the importance ratio is 1 and clipping would have no effect.
+    When rollouts are reused, `old` holds the sampling policy's log-probabilities
+    and the ratio is clipped per token. `reference` adds a KL penalty that keeps
+    the policy near its starting adapter.
     """
-    per_completion = logps.sum(dim=-1) / mask.sum(dim=-1).clamp(min=1)
-    return -(advantages * per_completion).mean()
+    torch, *_ = require_ml()
+    advantages = advantages.unsqueeze(-1)
+    if old is None:
+        objective = advantages * logps
+    else:
+        ratio = (logps - old).exp()
+        objective = torch.minimum(ratio * advantages, ratio.clamp(1 - clip_epsilon, 1 + clip_epsilon) * advantages)
+    if kl_beta:
+        objective = objective - kl_beta * token_kl(logps, reference)
+    return -((objective * mask).sum(dim=-1) / mask.sum(dim=-1).clamp(min=1)).mean()
+
+
+def token_kl(logps, reference):
+    """Nonnegative per-token estimate of the policy's KL from the reference."""
+    gap = reference - logps
+    return gap.exp() - gap - 1
 
 
 def _optimizer(model, config):
@@ -135,14 +152,14 @@ def train_sft(config: dict, *, output_name: str = "sft", adapter: str | None = N
     return trainer.finish({"mean_loss_per_example": totals["loss"] / totals["loss_count"], "train_examples": len(rows), "examples_seen": totals["loss_count"], "training_tokens": totals["tokens"]})
 
 
-def train_preferences(config: dict, method: str, *, force_cpu: bool = False, resume: bool = False):
+def train_preferences(config: dict, method: str, *, output_name: str | None = None, force_cpu: bool = False, resume: bool = False):
     if method not in {"dpo", "simpo"}:
         raise ValueError(method)
     torch, *_ = require_ml()
     cfg = config["training"]
     data_file = rooted(config, config["data"]["preferences"])
     adapter = rooted(config, cfg.get("sft_adapter", "outputs/sft"))
-    trainer = Trainer(config, method, rooted(config, cfg["output_dir"]) / method, data_file=data_file, adapter=adapter, resume=resume)
+    trainer = Trainer(config, method, rooted(config, cfg["output_dir"]) / (output_name or method), data_file=data_file, adapter=adapter, resume=resume)
     seed_everything(trainer.seed)
     prefs = read_preferences(data_file)
     model, tokenizer, policy = _load_policy(config, trainer, adapter, reference=method == "dpo", force_cpu=force_cpu)
@@ -186,17 +203,25 @@ def read_preferences(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def train_grpo(config: dict, *, force_cpu: bool = False, resume: bool = False):
+def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = False, resume: bool = False):
     torch, *_ = require_ml()
     cfg = config["training"]
     samples = int(cfg.get("grpo_samples", 4))
     if samples < 2:
         raise ValueError("GRPO needs at least two responses per prompt")
+    reward_mode = cfg.get("grpo_reward", "strict")
+    kl_beta = float(cfg.get("grpo_kl_beta", 0.0))
+    update_epochs = int(cfg.get("grpo_update_epochs", 1))
+    clip_epsilon = float(cfg.get("grpo_clip_epsilon", 0.2))
+    if reward_mode not in ("strict", "graded"):
+        raise ValueError(f"grpo_reward must be strict or graded, not {reward_mode!r}")
+    if kl_beta < 0 or update_epochs < 1 or not 0 < clip_epsilon < 1:
+        raise ValueError("GRPO needs grpo_kl_beta >= 0, grpo_update_epochs >= 1 and grpo_clip_epsilon between 0 and 1")
     data_file = rooted(config, config["data"]["train"])
     adapter = rooted(config, cfg.get("sft_adapter", "outputs/sft"))
-    trainer = Trainer(config, "grpo", rooted(config, cfg["output_dir"]) / "grpo", data_file=data_file, adapter=adapter, resume=resume)
+    trainer = Trainer(config, "grpo", rooted(config, cfg["output_dir"]) / output_name, data_file=data_file, adapter=adapter, resume=resume)
     seed_everything(trainer.seed)
-    # Binary exact-call reward is meaningful on complete searches. Controls stay in
+    # Exact-call reward is meaningful on complete searches. Controls stay in
     # SFT and held-out evaluation until an independently validated reply judge exists.
     rows = [row for row in _limit(read_jsonl(data_file), int(config["data"].get("max_train_examples", 0))) if row["expected_action"] == "call"]
     if not rows:
@@ -206,6 +231,7 @@ def train_grpo(config: dict, *, force_cpu: bool = False, resume: bool = False):
     temperature = float(cfg.get("grpo_temperature", 0.8))
     eos_id, pad_id = tokenizer.eos_token_id, tokenizer.pad_token_id
     trainer.start(model, tokenizer, _optimizer(model, config), policy=policy, examples=len(rows))
+    window: list[dict[str, Any]] = []  # Groups sampled from the current policy, awaiting an update.
     for (index,) in trainer.batches():
         row = rows[index]
         prompt = list(encode_prompt(tokenizer, row))
@@ -219,7 +245,7 @@ def train_grpo(config: dict, *, force_cpu: bool = False, resume: bool = False):
         decoded = [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
         parsed = [parse_generated(text) for text in decoded]
         passed = [bool(score_prediction(prediction, row)["pass"]) for prediction in parsed]
-        rewards = [float(ok) for ok in passed]
+        rewards = [graded_reward(prediction, row) for prediction in parsed] if reward_mode == "graded" else [float(ok) for ok in passed]
         mean = sum(rewards) / samples
         scale = math.sqrt(sum((reward - mean) ** 2 for reward in rewards) / samples)
         outcome = "all_correct" if all(passed) else "mixed" if any(passed) else "all_wrong"
@@ -231,14 +257,29 @@ def train_grpo(config: dict, *, force_cpu: bool = False, resume: bool = False):
             model.train()
             with _reference_policy(model, policy):
                 reference, _ = completion_logprobs(model, prompt, completions, pad_id)
-            logps, mask = completion_logprobs(model, prompt, completions, pad_id)
-            loss = grpo_loss(logps, mask, advantages)
-            trainer.backward(loss)
-            # Per-token KL estimate, reported only; it is zero where the mask is zero.
-            gap = reference - logps.detach()
-            trainer.add(loss=float(loss.detach()), loss_count=1, kl=float((gap.exp() - gap - 1).sum()), kl_tokens=float(mask.sum()))
-        trainer.step_if_due(rollout={"id": row["id"], "language": row["language"], "completions": [
-            {"text": text, "parsed": prediction, "reward": reward} for text, prediction, reward in zip(decoded, parsed, rewards)]})
+            window.append({"prompt": prompt, "completions": completions, "advantages": advantages, "reference": reference})
+        if not trainer.due(len(window)):
+            continue
+        rollout = {"id": row["id"], "language": row["language"], "completions": [
+            {"text": text, "parsed": prediction, "passed": ok, "reward": reward} for text, prediction, ok, reward in zip(decoded, parsed, passed, rewards)]}
+        model.train()
+        for update in range(update_epochs):
+            for group in window:
+                logps, mask = completion_logprobs(model, group["prompt"], group["completions"], pad_id)
+                current = logps.detach()
+                if update_epochs > 1:
+                    # Nothing has been updated since sampling, so the first pass gives the old policy.
+                    old = group.setdefault("old", current)
+                    if update:
+                        clipped = ((current - old).exp() - 1).abs() > clip_epsilon
+                        trainer.add(clipped=float((clipped * mask).sum()), reused_tokens=float(mask.sum()))
+                loss = grpo_loss(logps, mask, group["advantages"], old=group.get("old"), clip_epsilon=clip_epsilon, reference=group["reference"], kl_beta=kl_beta)
+                trainer.backward(loss)
+                trainer.add(loss=float(loss.detach()), loss_count=1, kl=float((token_kl(current, group["reference"]) * mask).sum()), kl_tokens=float(mask.sum()))
+            trainer.step(rollout=rollout, boundary=update == update_epochs - 1)
+            if trainer.reached_max_steps():
+                break
+        window = []
     totals = trainer.totals
     groups = totals["rollouts"] // samples
     return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples})
