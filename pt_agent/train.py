@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import rooted
 from .data import read_jsonl
-from .model import artifact_metadata, encode_prompt, encode_target, load_model, require_ml, save_metadata, seed_everything
+from .model import artifact_metadata, disable_dropout, encode_prompt, encode_target, load_model, require_ml, save_metadata, seed_everything
 from .scoring import parse_generated, score_prediction
 
 
@@ -23,39 +23,44 @@ def _ids(torch, values: list[int], device):
     return torch.tensor(values, dtype=torch.long, device=device).unsqueeze(0)
 
 
-def _completion_logprob(model, prompt_ids: list[int], completion_ids: list[int], *, grad: bool):
-    torch, *_ = require_ml()
-    device = _device(model)
-    ids = _ids(torch, prompt_ids + completion_ids, device)
-    with torch.set_grad_enabled(grad):
-        logits = model(input_ids=ids).logits[:, :-1, :]
-        labels = ids[:, 1:]
-        start = len(prompt_ids) - 1
-        selected = logits[:, start:, :].log_softmax(-1).gather(-1, labels[:, start:].unsqueeze(-1)).squeeze(-1)
-        return selected.sum(dim=-1)
+def trim_completion(ids: list[int], eos_id: int) -> list[int]:
+    """Keep tokens through the first EOS; batched generation pads after it."""
+    return ids[:ids.index(eos_id) + 1] if eos_id in ids else list(ids)
 
 
-def _paired_completion_logprobs(model, prompt_ids: list[int], first_ids: list[int], second_ids: list[int], pad_id: int):
-    """Score a preference pair in one padded forward to share activation memory."""
+def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int]], pad_id: int):
+    """Score completions of one prompt in a single right-padded forward.
+
+    Returns per-token log-probabilities and a 0/1 mask, both shaped
+    (completions, longest completion). Padded positions are zero in both.
+    """
     torch, *_ = require_ml()
     device = _device(model)
-    sequences = [prompt_ids + first_ids, prompt_ids + second_ids]
-    lengths = [len(sequence) for sequence in sequences]
-    width = max(lengths)
-    input_ids = torch.full((2, width), int(pad_id), dtype=torch.long, device=device)
-    attention_mask = torch.zeros((2, width), dtype=torch.long, device=device)
-    for index, sequence in enumerate(sequences):
+    width = max(map(len, completions), default=0)
+    if not prompt_ids or not width:
+        raise ValueError("Scoring needs a nonempty prompt and at least one completion token")
+    start = len(prompt_ids)
+    input_ids = torch.full((len(completions), start + width), int(pad_id), dtype=torch.long, device=device)
+    attention_mask = torch.zeros_like(input_ids)
+    for index, completion in enumerate(completions):
+        sequence = prompt_ids + completion
         input_ids[index, :len(sequence)] = torch.tensor(sequence, dtype=torch.long, device=device)
         attention_mask[index, :len(sequence)] = 1
-    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits[:, :-1, :]
-    labels = input_ids[:, 1:]
-    scores = []
-    for index, completion in enumerate((first_ids, second_ids)):
-        start = len(prompt_ids) - 1
-        stop = start + len(completion)
-        selected = logits[index, start:stop, :].log_softmax(-1).gather(-1, labels[index, start:stop].unsqueeze(-1)).squeeze(-1)
-        scores.append(selected.sum().reshape(1))
-    return scores[0], scores[1]
+    # The last prompt token predicts the first completion token.
+    logits = model(input_ids=input_ids, attention_mask=attention_mask, logits_to_keep=width + 1).logits[:, :-1, :]
+    mask = attention_mask[:, start:].float()
+    logps = logits.float().log_softmax(-1).gather(-1, input_ids[:, start:].unsqueeze(-1)).squeeze(-1)
+    return logps * mask, mask
+
+
+def grpo_loss(logps, mask, advantages):
+    """Policy-gradient loss: token mean per completion, then mean over the group.
+
+    Each rollout is used for one update from the policy that sampled it, so the
+    importance ratio is always 1 and PPO clipping would have no effect.
+    """
+    per_completion = logps.sum(dim=-1) / mask.sum(dim=-1).clamp(min=1)
+    return -(advantages * per_completion).mean()
 
 
 def _optimizer(model, config):
@@ -141,7 +146,6 @@ def train_preferences(config: dict, method: str, *, force_cpu: bool = False):
     prefs = read_preferences(rooted(config, config["data"]["preferences"]))
     adapter_path = rooted(config, config["training"].get("sft_adapter", "outputs/sft"))
     model, tokenizer = load_model(config, adapter=adapter_path, train=True, force_cpu=force_cpu)
-    model.eval()  # Disable adapter dropout in both the policy and frozen-reference scores.
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     policy_adapter = model.active_adapters[0]
@@ -156,6 +160,9 @@ def train_preferences(config: dict, method: str, *, force_cpu: bool = False):
             if "sft_reference" in name:
                 parameter.requires_grad_(False)
         model.set_adapter(policy_adapter)
+    # Policy and frozen-reference scores must not include adapter dropout.
+    disable_dropout(model)
+    model.train()
     optimizer = _optimizer(model, config)
     output = rooted(config, config["training"]["output_dir"]) / method
     output.mkdir(parents=True, exist_ok=True)
@@ -172,15 +179,16 @@ def train_preferences(config: dict, method: str, *, force_cpu: bool = False):
             chosen = list(row["chosen_ids"])
             rejected = list(row["rejected_ids"])
             pref_tokens += len(prompt) + len(chosen) + len(rejected)
-            chosen_logp, rejected_logp = _paired_completion_logprobs(model, prompt, chosen, rejected, tokenizer.pad_token_id)
-            chosen_mean = chosen_logp / max(1, len(chosen))
-            rejected_mean = rejected_logp / max(1, len(rejected))
             if method == "dpo":
                 # Reference is the frozen starting SFT policy (base + original adapter).
                 with torch.no_grad():
                     model.set_adapter("sft_reference")
-                    ref_chosen, ref_rejected = _paired_completion_logprobs(model, prompt, chosen, rejected, tokenizer.pad_token_id)
+                    ref_chosen, ref_rejected = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
                     model.set_adapter(policy_adapter)
+            chosen_logp, rejected_logp = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
+            chosen_mean = chosen_logp / max(1, len(chosen))
+            rejected_mean = rejected_logp / max(1, len(rejected))
+            if method == "dpo":
                 margin = beta * ((chosen_logp - ref_chosen) - (rejected_logp - ref_rejected))
                 loss = -torch.nn.functional.logsigmoid(margin).mean()
             else:
@@ -234,6 +242,7 @@ def train_grpo(config: dict, *, force_cpu: bool = False):
     model, tokenizer = load_model(config, adapter=adapter_path, train=True, force_cpu=force_cpu)
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
+    disable_dropout(model)
     optimizer = _optimizer(model, config)
     output = rooted(config, config["training"]["output_dir"]) / "grpo"
     output.mkdir(parents=True, exist_ok=True)
@@ -254,7 +263,7 @@ def train_grpo(config: dict, *, force_cpu: bool = False):
             model.eval()
             with torch.no_grad():
                 generated = model.generate(input_ids=prompt_tensor, do_sample=True, temperature=temperature, num_return_sequences=samples, max_new_tokens=max_new, pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id)
-            completions = [generated[n, len(prompt):].tolist() for n in range(samples)]
+            completions = [trim_completion(generated[n, len(prompt):].tolist(), tokenizer.eos_token_id) for n in range(samples)]
             if any(len(prompt) + len(completion) > int(config["training"]["max_length"]) for completion in completions):
                 raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or length")
             decoded = [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
@@ -267,37 +276,17 @@ def train_grpo(config: dict, *, force_cpu: bool = False):
             scale = math.sqrt(variance)
             if scale < 1e-8:
                 skipped += 1
-                if j == len(order) - 1 and pending:
-                    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                    optimizer.step(); optimizer.zero_grad(set_to_none=True); steps += 1; pending = 0
-                continue
-            advantages = [(reward - mean) / (scale + 1e-4) for reward in rewards]
-            # PPO-style clipping uses the policy that generated this group as the old policy.
-            model.eval()
-            with torch.no_grad():
-                old_logps = [_completion_logprob(model, prompt, completion, grad=False) if completion else None for completion in completions]
-            clip_epsilon = float(config["training"].get("grpo_clip_epsilon", 0.2))
-            for completion, advantage, old_logp in zip(completions, advantages, old_logps):
-                if not completion or old_logp is None:
-                    continue
-                logp = _completion_logprob(model, prompt, completion, grad=True)
-                ratio = (logp - old_logp).exp()
-                clipped = ratio.clamp(1.0 - clip_epsilon, 1.0 + clip_epsilon)
-                term = -torch.minimum(ratio * float(advantage), clipped * float(advantage)) / samples / accumulation
-                term.backward()
-            if not any(completions):
-                skipped += 1
-                if j == len(order) - 1 and pending:
-                    torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                    optimizer.step(); optimizer.zero_grad(set_to_none=True); steps += 1; pending = 0
-                continue
-            pending += 1
-            if pending >= accumulation or j == len(order) - 1:
+            else:
+                advantages = torch.tensor([(reward - mean) / (scale + 1e-4) for reward in rewards], device=_device(model))
+                model.train()
+                logps, mask = completion_logprobs(model, prompt, completions, tokenizer.pad_token_id)
+                (grpo_loss(logps, mask, advantages) / accumulation).backward()
+                pending += 1
+            if pending and (pending >= accumulation or j == len(order) - 1):
                 torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
                 optimizer.step(); optimizer.zero_grad(set_to_none=True); steps += 1; pending = 0
                 if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
                     break
-            model.eval()
         if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
             break
     metrics = {"optimizer_steps": steps, "mean_sample_reward": reward_sum / max(1, rollout_groups), "zero_variance_groups_skipped": skipped, "rollout_groups": rollout_groups, "sampled_tokens": rollout_tokens, "tokens_per_second": rollout_tokens / max(time.time() - started, 1e-6), "rollouts_per_prompt": samples, "wall_seconds": time.time() - started, "gpu_hours": (time.time() - started) / 3600 if torch.cuda.is_available() else None}

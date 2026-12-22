@@ -61,14 +61,17 @@ def load_model(config: dict, *, adapter: str | Path | None = None, train: bool =
         if cuda:
             kwargs["device_map"] = {"": 0}
     model = Model.from_pretrained(model_cfg["id"], **kwargs)
+    if train:
+        # Prepare the base model before attaching any adapter, new or reloaded.
+        checkpointing = {"use_reentrant": False}
+        if cuda and model_cfg.get("load_in_4bit", True):
+            model = prepare_kbit(model, gradient_checkpointing_kwargs=checkpointing)
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs=checkpointing)
+        model.enable_input_require_grads()
     if adapter:
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, str(adapter), is_trainable=train)
     elif train:
-        if cuda and model_cfg.get("load_in_4bit", True):
-            model = prepare_kbit(model)
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()
         model = get_peft_model(model, LoraConfig(
             r=int(model_cfg.get("lora_r", 16)), lora_alpha=int(model_cfg.get("lora_alpha", 32)),
             lora_dropout=float(model_cfg.get("lora_dropout", 0.05)), bias="none", task_type="CAUSAL_LM",
@@ -79,6 +82,16 @@ def load_model(config: dict, *, adapter: str | Path | None = None, train: bool =
     model.config.use_cache = not train
     model.train(train)
     return model, tokenizer
+
+
+def disable_dropout(model) -> None:
+    """Zero dropout so train() mode, which checkpointing needs, stays deterministic."""
+    torch, *_ = require_ml()
+    for module in model.modules():
+        if isinstance(module, torch.nn.Dropout):
+            module.p = 0.0
+        if isinstance(getattr(module, "attention_dropout", None), float):
+            module.attention_dropout = 0.0
 
 
 def prompt_messages(example: dict) -> list[dict[str, str]]:
@@ -125,6 +138,6 @@ def artifact_metadata(config: dict, model, tokenizer, seed: int, command: str) -
     }
 
 
-def save_metadata(path: Path, metadata: dict) -> None:
+def save_metadata(path: Path, metadata: dict, filename: str = "run_metadata.json") -> None:
     path.mkdir(parents=True, exist_ok=True)
-    (path / "run_metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (path / filename).write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

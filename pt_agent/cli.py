@@ -100,7 +100,8 @@ def evaluate():
         for row in records:
             for error in row["score"]["field_errors"]:
                 metrics["error_counts"][error] = metrics["error_counts"].get(error, 0) + 1
-        output = root / run
+        # An explicit adapter keeps its own results instead of replacing the named run's.
+        output = Path(adapter) if args.adapter else root / run
         output.mkdir(parents=True, exist_ok=True)
         (output / f"predictions_{split}.jsonl").write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in records), encoding="utf-8")
         report = {"run": run, "split": split, "dataset": str(dataset_path), "pilot_is_diagnostic_only": split == "pilot", "groups": metrics, "pt_pt_call_one_sided_95_lower": {lang: one_sided_cp_lower(sum(1 for r in records if r["language"] == lang and r["expected_action"] == "call" and r["score"]["pass"]), sum(1 for r in records if r["language"] == lang and r["expected_action"] == "call")) for lang in languages if any(r["language"] == lang and r["expected_action"] == "call" for r in records)}, "semantic_no_call_review_required": any(r["expected_action"] != "call" for r in records)}
@@ -108,7 +109,7 @@ def evaluate():
         metadata = artifact_metadata(config, model, tokenizer, int(config["training"]["seed"]), f"evaluate --run {run} --split {split}")
         metadata["evaluation_split"] = split
         metadata["evaluation_dataset"] = str(dataset_path)
-        save_metadata(output, metadata)
+        save_metadata(output, metadata, f"eval_metadata_{split}.json")
         del model, tokenizer
         gc.collect()
         if torch.cuda.is_available():

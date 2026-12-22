@@ -6,7 +6,7 @@ Script-driven experiments for first-attempt hotel availability tool calls in Eur
 
 The data preparation, schema checks, scoring utilities and unit tests run on CPU with Python 3.10+ and PyYAML. Model inference/training uses PyTorch, Transformers and PEFT. A GPU is not required by the code: `--cpu` selects full-precision CPU mode for small/local models and smoke runs. The 4B experiment on CPU can be slow and needs substantial RAM. For an RTX 4090/5090 experiment, install the PyTorch build matching the installed CUDA driver using the official PyTorch selector, then install `python -m pip install -e '.[train,cuda4]'`. Linux 4-bit QLoRA requires bitsandbytes, which is kept out of the CPU-only training extra. CUDA fit and throughput still need measurement on the target card.
 
-The YAML currently uses the named model's `main` revision as a convenient initial setting. Before a scored experiment, replace it with an immutable Hugging Face commit SHA. Every run records the resolved model revision, tokenizer class, chat-template digest, library versions, seed, device, peak CUDA memory and elapsed time beside its adapter.
+The YAML currently uses the named model's `main` revision as a convenient initial setting. Before a scored experiment, replace it with an immutable Hugging Face commit SHA. Every run records the resolved model revision, tokenizer class, chat-template digest, library versions, seed, device, peak CUDA memory and elapsed time beside its adapter in `run_metadata.json`. Evaluation writes `eval_metadata_<split>.json` separately, and `evaluate.py --adapter PATH` saves its results in that adapter's directory.
 
 ## Pilot and independent data
 
@@ -16,6 +16,8 @@ The checked-in cases are a 30-scenario diagnostic pilot; their three translation
 python scripts/prepare_data.py
 python -m unittest discover -s tests -v
 ```
+
+The training-loop tests use a tiny random model on CPU. They are skipped unless the `train` extra is installed.
 
 Before training, supply independently authored JSONL datasets as specified in [data/README.md](data/README.md). Each row's schema and evaluation contract are in [eval/README.md](eval/README.md). Check sample sizes and group leakage with:
 
@@ -27,7 +29,7 @@ The full experiment targets 1,600 valid searches and 400 controls for training, 
 
 ## Training branches
 
-All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. The simulator is local parsing and scoring code; it does not execute a hotel search.
+All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. Its loss covers tokens up to and including the first EOS, averaged per completion. The simulator is local parsing and scoring code; it does not execute a hotel search.
 
 ```bash
 python scripts/train_sft.py --config configs/experiment.yaml

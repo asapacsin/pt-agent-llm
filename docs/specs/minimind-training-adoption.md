@@ -1,6 +1,6 @@
 # Spec: adopting training-loop features from minimind
 
-Status: proposed, nothing here is implemented yet.
+Status: phase 1 is implemented; phases 2 and 3 are proposed.
 Source reviewed: [jingyaogong/minimind](https://github.com/jingyaogong/minimind) at commit `6c774d858ac7069e89c45c9968420438df8d0bb8` (Apache-2.0).
 
 ## Verdict
@@ -9,9 +9,11 @@ minimind is ahead of this repository in **training-loop mechanics**: correct com
 
 It is not ahead overall. It trains a model of about 64M parameters from scratch, and much of its code serves that goal. Our data checks, strict scorer, prefix-verified SFT labels and run metadata are stricter than its equivalents and stay as they are.
 
-The comparison also exposed defects in our own GRPO loop. **Fix those first (phase 1), and do not report a GRPO result from the current code.**
+The comparison also exposed defects in our own GRPO loop. **Phase 1 fixes them. Do not report a GRPO result produced by code from before phase 1.**
 
-## Defects found in our code
+## Defects found in our code (fixed in phase 1)
+
+Line numbers and descriptions refer to commit `a416362`, before the fixes.
 
 The first three were reproduced on CPU with a tiny random Qwen3 model, by running the real `train_grpo` and `load_model` with stubbed data and rewards (torch 2.16, transformers 4.57.6, peft 0.22). The fourth comes from reading the code.
 
@@ -22,7 +24,7 @@ The first three were reproduced on CPU with a tiny random Qwen3 model, by runnin
 | D3 | **Gradient checkpointing is off outside first-pass SFT.** `load_model` enables it only when creating a new adapter, so continued SFT, DPO, SimPO and GRPO run without it and need more memory. | Fresh adapter: `True`. Reloaded adapter: `False`. |
 | D4 | **Evaluation overwrites the training record.** `evaluate` writes `run_metadata.json` into the same directory as training, which drops the training `metrics`. Evaluating a checkpoint with `--adapter` also writes over the parent run's predictions. | `cli.py`, `evaluate`; `model.py`, `save_metadata`. |
 
-In addition, `batch_size`, `logging_steps` and `save_steps` are set in `configs/experiment.yaml` but no code reads them. There is currently no step logging and no intermediate checkpoint.
+In addition, `batch_size`, `logging_steps` and `save_steps` are set in `configs/experiment.yaml` but no code reads them. There is no step logging and no intermediate checkpoint until phase 2.
 
 ## What to adopt
 
@@ -43,7 +45,7 @@ In addition, `batch_size`, `logging_steps` and `save_steps` are set in `configs/
 
 **1.1 Trim completions.** Add `trim_completion(ids, eos_id) -> list[int]`, which keeps tokens up to and including the first EOS, or everything if there is none. Apply it straight after `generate`, before decoding, scoring, token counting and log-probabilities. Trim by EOS and never by pad ID, because the two can be the same token.
 
-**1.2 Score per token.** Replace `_completion_logprob` with a function that takes one prompt and several completions, right-pads them, passes an attention mask, and returns per-token log-probabilities plus a completion mask. DPO and SimPO use the same function and sum the result, so their losses do not change. The GRPO loss becomes the token mean within each completion, then the mean over the group.
+**1.2 Score per token.** Replace `_completion_logprob` with a function that takes one prompt and several completions, right-pads them, passes an attention mask, and returns per-token log-probabilities plus a completion mask. DPO and SimPO use the same function and sum the result, so their losses do not change. The GRPO loss becomes the token mean within each completion, then the mean over the group. The old-policy pass and the clip are removed: with one update per rollout the ratio is always 1, so they had no effect (D2).
 
 This changes GRPO's gradient scale relative to the clipping threshold of 1.0, so earlier GRPO runs are not comparable.
 
@@ -60,6 +62,8 @@ This changes GRPO's gradient scale relative to the clipping threshold of 1.0, so
 - DPO and SimPO losses on a fixed pair match the current code to within 1e-5.
 - With dropout 0, gradients match with checkpointing on and off, and a reloaded adapter reports checkpointing enabled.
 - Training metrics survive a later evaluation.
+
+These are covered by `tests/test_training.py`, except the comparison with the old DPO and SimPO code, which was run once: over 16 pairs and 2 epochs, mean losses agreed to within 1e-7 and final adapter weights to within 6e-6. The CUDA 4-bit path has not been run.
 
 ## Phase 2: checkpoints, schedule and logs
 
@@ -108,7 +112,7 @@ A failed call can score at most 0.375. `score_prediction` is unchanged and remai
 
 Known risk: group normalization discards absolute size, so in an all-wrong group the least-wrong call is reinforced as strongly as a correct one would be. That is why strict stays the default.
 
-**3.3 Rollout reuse.** Add `grpo_update_epochs`, default 1. At 1, skip the old log-probability pass (this resolves D2). Above 1, collect one accumulation window of prompts, store its log-probabilities, and take that many optimizer steps on it; the per-token clip then has an effect.
+**3.3 Rollout reuse.** Add `grpo_update_epochs`, default 1. At 1, keep the phase 1 loss. Above 1, restore the clipped loss, this time per token: collect one accumulation window of prompts, store its log-probabilities, and take that many optimizer steps on it.
 
 **CISPO is deferred.** At a ratio of 1 its gradient equals GRPO's, so adding it now would change nothing. minimind's default in-process engine has the same property, since it samples from the live weights. Revisit only if logs from runs with `grpo_update_epochs > 1` show the clip is often active.
 
