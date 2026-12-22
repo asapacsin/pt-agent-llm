@@ -15,6 +15,7 @@ from unittest import mock
 from pt_agent import cli, model as model_module, train
 from pt_agent.data import pilot_rows, write_jsonl
 from pt_agent.train import trim_completion
+from pt_agent.trainer import Trainer
 
 HAS_ML = all(importlib.util.find_spec(name) for name in ("torch", "transformers", "peft", "numpy"))
 PAD, EOS = 0, 1
@@ -39,6 +40,9 @@ class TrainingTests(unittest.TestCase):
         from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
         cls.torch = torch
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)  # Faster than thread hand-offs on a model this small.
+        cls.addClassCleanup(torch.set_num_threads, threads)
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         root = cls.root = Path(cls.temp.name)
@@ -75,6 +79,10 @@ class TrainingTests(unittest.TestCase):
         model, _ = model_module.load_model(self.config, adapter=self.root / "outputs/sft", train=True, force_cpu=True)
         model_module.disable_dropout(model)
         return model
+
+    def quiet(self, function, *args, **kwargs):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return function(*args, **kwargs)
 
     def grads(self, model):
         return {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
@@ -120,15 +128,16 @@ class TrainingTests(unittest.TestCase):
         scored, original = [], train.completion_logprobs
 
         def spy(model, prompt, completions, pad_id):
-            self.assertTrue(model.training, "checkpointing only runs in training mode")
-            scored.extend(completions)
+            if self.torch.is_grad_enabled():  # Skip the frozen-reference pass.
+                self.assertTrue(model.training, "checkpointing only runs in training mode")
+                scored.extend(completions)
             return original(model, prompt, completions, pad_id)
 
         outcomes = iter([True, False] * 24)  # Every group is mixed, so none is skipped.
         with mock.patch.object(train, "completion_logprobs", spy), \
                 mock.patch.object(train, "encode_prompt", lambda *_: PROMPT), \
                 mock.patch.object(train, "score_prediction", lambda *_: {"pass": next(outcomes)}):
-            output = train.train_grpo(self.config, force_cpu=True)
+            output = self.quiet(train.train_grpo, self.config, force_cpu=True)
         self.assertEqual(48, len(scored))
         self.assertGreater(len({len(completion) for completion in scored}), 1)
         for completion in scored:
@@ -175,6 +184,150 @@ class TrainingTests(unittest.TestCase):
         self.assertTrue((sft / "metrics_train.json").exists())
         self.assertTrue((sft / "eval_metadata_train.json").exists())
         self.assertEqual(7, json.loads((sft / "run_metadata.json").read_text())["metrics"]["optimizer_steps"])
+
+    # Checkpoints, schedule and logs.
+
+    def run_method(self, method, output_dir, *, resume=False, crash_at=None, **overrides):
+        """Train with short deterministic data, optionally dying at the nth backward pass."""
+        config = copy.deepcopy(self.config)
+        config["training"].update({"output_dir": output_dir, "save_steps": 2, "logging_steps": 1, "rollout_log_steps": 1, "epochs": 2, **overrides})
+        dropout = config["training"].pop("lora_dropout", None)
+        if dropout is not None:
+            config["model"]["lora_dropout"] = dropout
+        order = {row["id"]: index for index, row in enumerate(self.rows)}
+        calls, backward = [], Trainer.backward
+
+        def counted(trainer, loss):
+            calls.append(1)
+            if len(calls) == crash_at:
+                raise KeyboardInterrupt
+            backward(trainer, loss)
+
+        with mock.patch.object(train, "encode_prompt", lambda _, row: PROMPT + [2 + order[row["id"]] % 10] * (order[row["id"]] % 3)), \
+                mock.patch.object(train, "encode_target", lambda _, row: [2 + (order[row["id"]] * 7 + i) % 10 for i in range(1 + order[row["id"]] % 4)] + [EOS]), \
+                mock.patch.object(train, "score_prediction", lambda prediction, _: {"pass": len(prediction["content"]) % 2 == 0}), \
+                mock.patch.object(Trainer, "backward", counted):
+            if method == "sft":
+                return self.quiet(train.train_sft, config, force_cpu=True, resume=resume)
+            if method == "grpo":
+                return self.quiet(train.train_grpo, config, force_cpu=True, resume=resume)
+            return self.quiet(train.train_preferences, config, method, force_cpu=True, resume=resume)
+
+    def write_preferences(self, count=12):
+        rows = [{"prompt_ids": PROMPT, "chosen_ids": [2 + i % 10, 6, EOS], "rejected_ids": [2 + (3 * i + 1) % 10, 7, 8, EOS]} for i in range(count)]
+        (self.root / "data/preferences.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def weights(self, output):
+        from safetensors.torch import load_file
+        return load_file(output / "adapter_model.safetensors")
+
+    def assert_same_weights(self, first, second, **tolerance):
+        first, second = self.weights(first), self.weights(second)
+        self.assertEqual(first.keys(), second.keys())
+        for name in first:
+            self.torch.testing.assert_close(first[name], second[name], **{"atol": 0, "rtol": 0, **tolerance})
+
+    def log(self, output, name="train_log.jsonl"):
+        rows = [json.loads(line) for line in (output / name).read_text().splitlines()]
+        return [{key: value for key, value in row.items() if key != "tokens_per_second"} for row in rows]
+
+    def test_interrupted_run_resumes_to_identical_result(self):
+        self.write_preferences()
+        # SFT keeps dropout on, so this also covers random state in training.
+        for method, extra in (("sft", {"batch_size": 2}), ("dpo", {}), ("simpo", {}), ("grpo", {})):
+            with self.subTest(method):
+                straight = self.run_method(method, f"straight-{method}", **extra)
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_method(method, f"resumed-{method}", crash_at=8, **extra)
+                saved = sorted((self.root / f"resumed-{method}/{method}/checkpoints").iterdir())
+                self.assertEqual(["step-2"], [path.name for path in saved])
+                resumed = self.run_method(method, f"resumed-{method}", resume=True, **extra)
+                self.assert_same_weights(straight, resumed)
+                self.assertEqual(self.log(straight), self.log(resumed))
+                if method == "grpo":
+                    self.assertEqual(self.log(straight, "rollouts.jsonl"), self.log(resumed, "rollouts.jsonl"))
+                metrics = [json.loads((path / "run_metadata.json").read_text())["metrics"] for path in (straight, resumed)]
+                self.assertEqual(metrics[0]["optimizer_steps"], metrics[1]["optimizer_steps"])
+
+    def test_failed_save_leaves_previous_checkpoint_usable(self):
+        original, calls = self.torch.save, []
+
+        def failing(state, path, *args, **kwargs):
+            if Path(path).name == "trainer_state.pt":
+                calls.append(1)
+                if len(calls) == 2:
+                    Path(path).write_bytes(b"partial")
+                    raise KeyboardInterrupt
+            return original(state, path, *args, **kwargs)
+
+        with mock.patch.object(self.torch, "save", failing), self.assertRaises(KeyboardInterrupt):
+            self.run_method("sft", "badsave")
+        self.assertEqual([".step-4.tmp", "step-2"], sorted(p.name for p in (self.root / "badsave/sft/checkpoints").iterdir()))
+        self.assert_same_weights(self.run_method("sft", "goodsave"), self.run_method("sft", "badsave", resume=True))
+
+    def test_resume_refuses_a_different_experiment(self):
+        with self.assertRaisesRegex(SystemExit, "Nothing to resume"):
+            self.run_method("sft", "refuse", resume=True)
+        self.run_method("sft", "refuse")
+        with self.assertRaisesRegex(SystemExit, "earlier run"):
+            self.run_method("sft", "refuse")
+        with self.assertRaisesRegex(SystemExit, "training.learning_rate"):
+            self.run_method("sft", "refuse", resume=True, learning_rate=0.5)
+        self.run_method("sft", "refuse", resume=True, logging_steps=3)  # Output settings may change.
+        data = self.root / "data/train.jsonl"
+        original = data.read_text()
+        self.addCleanup(data.write_text, original)
+        data.write_text("".join(original.splitlines(keepends=True)[:-1]))
+        with self.assertRaisesRegex(SystemExit, "changed since it was saved: dataset$"):
+            self.run_method("sft", "refuse", resume=True)
+
+    def test_batch_size_is_equivalent_to_accumulation(self):
+        one = self.run_method("sft", "batch1", batch_size=1, gradient_accumulation_steps=4, lora_dropout=0.0)
+        four = self.run_method("sft", "batch4", batch_size=4, gradient_accumulation_steps=1, lora_dropout=0.0)
+        self.assert_same_weights(one, four, atol=1e-4)
+        for a, b in zip(self.log(one), self.log(four)):
+            self.assertAlmostEqual(a["loss"], b["loss"], places=4)
+
+    def test_schedule_retention_and_max_steps(self):
+        # 12 examples, 2 epochs, 2 per update: 12 updates if not capped at 8.
+        output = self.run_method("sft", "cosine", lr_schedule="cosine", warmup_ratio=0.25, max_steps=8, save_steps=1, save_total_limit=2)
+        rates = [row["learning_rate"] for row in self.log(output)]
+        self.assertEqual(8, len(rates))
+        self.assertAlmostEqual(0.005, rates[0])
+        self.assertAlmostEqual(0.01, rates[1])
+        self.assertEqual(sorted(rates[1:], reverse=True), rates[1:])
+        self.assertAlmostEqual(0.001, rates[-1])
+        self.assertEqual({"step-7", "step-8"}, {path.name for path in (output / "checkpoints").iterdir()})
+        with self.assertRaisesRegex(ValueError, "lr_schedule"):
+            self.run_method("sft", "typo", lr_schedule="cosin")
+
+    def test_evaluated_checkpoints_are_not_pruned(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_method("sft", "keep", crash_at=6, save_total_limit=1)
+        checkpoints = self.root / "keep/sft/checkpoints"
+        (checkpoints / "step-2/metrics_validation.json").write_text("{}")
+        self.run_method("sft", "keep", resume=True, save_total_limit=1)
+        self.assertEqual({"step-2", "step-12"}, {path.name for path in checkpoints.iterdir()})
+
+    def test_grpo_log_reports_groups_and_reference_drift(self):
+        output = self.run_method("grpo", "grpolog", gradient_accumulation_steps=1)
+        rows = self.log(output)
+        self.assertAlmostEqual(0.0, rows[0]["kl_to_reference"], places=6)
+        self.assertGreater(rows[-1]["kl_to_reference"], 0)
+        metrics = json.loads((output / "run_metadata.json").read_text())["metrics"]
+        self.assertEqual(24, sum(sum(counts.values()) for counts in metrics["groups_by_language"].values()))
+        self.assertEqual(metrics["optimizer_steps"], sum(counts["mixed"] for counts in metrics["groups_by_language"].values()))
+        for row in rows:
+            self.assertEqual(1, sum(counts["mixed"] for counts in row["groups"].values()))
+        self.assertEqual(4, len(self.log(output, "rollouts.jsonl")[0]["completions"]))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_every_training_option_is_used(self):
+        import yaml
+        source = "".join(path.read_text(encoding="utf-8") for path in Path("pt_agent").glob("*.py"))
+        for key in yaml.safe_load(Path("configs/experiment.yaml").read_text(encoding="utf-8"))["training"]:
+            self.assertRegex(source, rf"(cfg|config\[\"training\"\]|train_cfg)(\.get\(|\[)\"{key}\"", key)
 
 
 if __name__ == "__main__":

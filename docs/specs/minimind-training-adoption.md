@@ -1,6 +1,6 @@
 # Spec: adopting training-loop features from minimind
 
-Status: phase 1 is implemented; phases 2 and 3 are proposed.
+Status: phases 1 and 2 are implemented; phase 3 is proposed.
 Source reviewed: [jingyaogong/minimind](https://github.com/jingyaogong/minimind) at commit `6c774d858ac7069e89c45c9968420438df8d0bb8` (Apache-2.0).
 
 ## Verdict
@@ -24,7 +24,7 @@ The first three were reproduced on CPU with a tiny random Qwen3 model, by runnin
 | D3 | **Gradient checkpointing is off outside first-pass SFT.** `load_model` enables it only when creating a new adapter, so continued SFT, DPO, SimPO and GRPO run without it and need more memory. | Fresh adapter: `True`. Reloaded adapter: `False`. |
 | D4 | **Evaluation overwrites the training record.** `evaluate` writes `run_metadata.json` into the same directory as training, which drops the training `metrics`. Evaluating a checkpoint with `--adapter` also writes over the parent run's predictions. | `cli.py`, `evaluate`; `model.py`, `save_metadata`. |
 
-In addition, `batch_size`, `logging_steps` and `save_steps` are set in `configs/experiment.yaml` but no code reads them. There is no step logging and no intermediate checkpoint until phase 2.
+In addition, `batch_size`, `logging_steps` and `save_steps` were set in `configs/experiment.yaml` but no code read them, so there was no step logging and no intermediate checkpoint. Phase 2 added both.
 
 ## What to adopt
 
@@ -77,15 +77,17 @@ Differences from minimind, each deliberate:
 - Refuse to resume if the model revision, training config, dataset hash or starting-adapter hash differs.
 - For DPO, save only the policy adapter and reload the frozen reference from the SFT adapter.
 
-Keep the newest `save_total_limit` checkpoints. Choosing between checkpoints uses the validation split only.
+A new run refuses to start in a directory that already holds checkpoints, so an old run is never overwritten or resumed by accident.
 
-**2.2 Schedule.** Add `lr_schedule: constant | cosine` and `warmup_ratio`. Cosine decays to 10% of the base rate, as in minimind. Total steps must respect `max_steps`. For GRPO, skipped groups make the step count unpredictable, so progress is measured in prompts consumed. The default stays `constant` until cosine is shown to help on validation.
+Keep the newest `save_total_limit` checkpoints, plus any that have been evaluated. Choosing between checkpoints uses the validation split only.
 
-**2.3 Logging.** Append to `outputs/<run>/train_log.jsonl` every `logging_steps` optimizer steps: step, loss, learning rate, gradient norm, tokens per second and peak memory. GRPO adds mean reward, strict pass rate, mean completion length, truncation rate, KL to the reference, and counts of **all-correct, mixed and all-wrong groups by language**. The research review already asks for those group counts, and today only their all-correct plus all-wrong total is saved.
+**2.2 Schedule.** Add `lr_schedule: constant | cosine` and `warmup_ratio`. Cosine decays to 10% of the base rate, as in minimind. Total steps must respect `max_steps`. Progress is measured in examples consumed, because skipped GRPO groups make its step count unpredictable. The default stays `constant` until cosine is shown to help on validation.
+
+**2.3 Logging.** Append to `outputs/<run>/train_log.jsonl` every `logging_steps` optimizer steps: step, loss, learning rate, gradient norm, tokens per second and peak memory. GRPO adds mean reward, strict pass rate, mean completion length, truncation rate, KL to the reference (estimated on mixed groups, at the cost of one extra forward pass each), and counts of **all-correct, mixed and all-wrong groups by language**. The research review already asks for those group counts, and today only their all-correct plus all-wrong total is saved.
 
 Every `rollout_log_steps`, also write one prompt's completions, parsed calls and rewards to `rollouts.jsonl`. minimind uses SwanLab for tracking. We use local files, because this project runs without network services.
 
-**2.4 Batched SFT.** Make `batch_size` work, padding to the longest row in the batch. Keep raising an error on over-long examples. minimind truncates them silently, which could cut a tool call in half.
+**2.4 Batched SFT.** Make `batch_size` work, padding to the longest row in the batch. Tokens are averaged within each example first, so a batch of 4 gives the same update as 4 accumulated batches of 1. DPO, SimPO and GRPO still take one pair or prompt at a time. Keep raising an error on over-long examples. minimind truncates them silently, which could cut a tool call in half.
 
 **Acceptance**
 
@@ -93,6 +95,8 @@ Every `rollout_log_steps`, also write one prompt's completions, parsed calls and
 - Killing a run during a save leaves the previous checkpoint loadable.
 - Resuming with a changed dataset fails with a clear message.
 - Every key in `experiment.yaml` under `training` is read by code or removed.
+
+These are covered by `tests/test_training.py`. With the default schedule and `batch_size: 1`, SFT, DPO and SimPO were also compared once with the phase 1 code, and the final adapter weights were identical. Exact resume was shown on CPU; some CUDA operations are not deterministic, so small differences are possible there.
 
 ## Phase 3: GRPO experiments
 

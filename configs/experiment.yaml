@@ -20,11 +20,15 @@ training:
   max_length: 2048
   max_new_tokens: 256
   learning_rate: 0.00002
-  batch_size: 1
+  batch_size: 1 # SFT only. Examples per update = batch_size * gradient_accumulation_steps.
   gradient_accumulation_steps: 8
+  lr_schedule: constant # or cosine, which decays to 10% of learning_rate.
+  warmup_ratio: 0.0 # Fraction of training spent on linear warmup.
   epochs: 2
-  logging_steps: 5
-  save_steps: 50
+  logging_steps: 5 # Optimizer steps; 0 turns logging off.
+  save_steps: 50 # Optimizer steps between resumable checkpoints; 0 turns them off.
+  save_total_limit: 3 # Newest checkpoints to keep; 0 keeps all. Evaluated ones are always kept.
+  rollout_log_steps: 50 # GRPO only: how often to save one prompt's samples; 0 turns it off.
   beta: 0.1
   simpo_gamma: 0.5
   grpo_samples: 4

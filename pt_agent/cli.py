@@ -177,6 +177,7 @@ def train_main(method: str):
     parser.add_argument("--continue-training", action="store_true")
     parser.add_argument("--adapter")
     parser.add_argument("--data")
+    parser.add_argument("--resume", action="store_true", help="Continue this run from its newest checkpoint.")
     parser.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
     config = load_config(args.config)
@@ -185,11 +186,11 @@ def train_main(method: str):
         adapter = args.adapter
         if args.continue_training and adapter is None:
             adapter = str(rooted(config, "outputs/sft"))
-        output = train_sft(config, output_name=output_name, adapter=adapter, data_path=args.data, force_cpu=args.cpu)
+        output = train_sft(config, output_name=output_name, adapter=adapter, data_path=args.data, force_cpu=args.cpu, resume=args.resume)
     elif method in ("dpo", "simpo"):
-        output = train_preferences(config, method, force_cpu=args.cpu)
+        output = train_preferences(config, method, force_cpu=args.cpu, resume=args.resume)
     elif method == "grpo":
-        output = train_grpo(config, force_cpu=args.cpu)
+        output = train_grpo(config, force_cpu=args.cpu, resume=args.resume)
     else:
         raise ValueError(method)
     print(f"Saved {method} adapter and run metadata to {output}")

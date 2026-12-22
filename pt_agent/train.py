@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import math
-import time
-import copy
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from .config import rooted
 from .data import read_jsonl
-from .model import artifact_metadata, disable_dropout, encode_prompt, encode_target, load_model, require_ml, save_metadata, seed_everything
+from .model import disable_dropout, encode_prompt, encode_target, load_model, require_ml, seed_everything
 from .scoring import parse_generated, score_prediction
+from .trainer import Trainer
+
+REFERENCE = "sft_reference"
 
 
 def _device(model):
@@ -28,29 +30,37 @@ def trim_completion(ids: list[int], eos_id: int) -> list[int]:
     return ids[:ids.index(eos_id) + 1] if eos_id in ids else list(ids)
 
 
-def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int]], pad_id: int):
-    """Score completions of one prompt in a single right-padded forward.
+def sequence_logprobs(model, pairs: list[tuple[list[int], list[int]]], pad_id: int):
+    """Score (prompt, completion) pairs in a single right-padded forward.
 
     Returns per-token log-probabilities and a 0/1 mask, both shaped
-    (completions, longest completion). Padded positions are zero in both.
+    (pairs, tokens after the shortest prompt). Prompt and padding positions are
+    zero in both.
     """
     torch, *_ = require_ml()
     device = _device(model)
-    width = max(map(len, completions), default=0)
-    if not prompt_ids or not width:
-        raise ValueError("Scoring needs a nonempty prompt and at least one completion token")
-    start = len(prompt_ids)
-    input_ids = torch.full((len(completions), start + width), int(pad_id), dtype=torch.long, device=device)
+    if not pairs or not all(prompt for prompt, _ in pairs) or not any(completion for _, completion in pairs):
+        raise ValueError("Scoring needs nonempty prompts and at least one completion token")
+    start = min(len(prompt) for prompt, _ in pairs)
+    width = max(len(prompt) + len(completion) for prompt, completion in pairs)
+    input_ids = torch.full((len(pairs), width), int(pad_id), dtype=torch.long, device=device)
     attention_mask = torch.zeros_like(input_ids)
-    for index, completion in enumerate(completions):
-        sequence = prompt_ids + completion
+    mask = torch.zeros((len(pairs), width), device=device)
+    for index, (prompt, completion) in enumerate(pairs):
+        sequence = prompt + completion
         input_ids[index, :len(sequence)] = torch.tensor(sequence, dtype=torch.long, device=device)
         attention_mask[index, :len(sequence)] = 1
+        mask[index, len(prompt):len(sequence)] = 1
     # The last prompt token predicts the first completion token.
-    logits = model(input_ids=input_ids, attention_mask=attention_mask, logits_to_keep=width + 1).logits[:, :-1, :]
-    mask = attention_mask[:, start:].float()
+    logits = model(input_ids=input_ids, attention_mask=attention_mask, logits_to_keep=width - start + 1).logits[:, :-1, :]
+    mask = mask[:, start:]
     logps = logits.float().log_softmax(-1).gather(-1, input_ids[:, start:].unsqueeze(-1)).squeeze(-1)
     return logps * mask, mask
+
+
+def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int]], pad_id: int):
+    """Score several completions of one prompt; see `sequence_logprobs`."""
+    return sequence_logprobs(model, [(prompt_ids, completion) for completion in completions], pad_id)
 
 
 def grpo_loss(logps, mask, advantages):
@@ -76,139 +86,86 @@ def _limit(rows: list[dict], count: int) -> list[dict]:
     return rows if not count else rows[:count]
 
 
-def _save(model, tokenizer, output: Path, config, seed, command, metrics):
-    model.save_pretrained(output)
-    tokenizer.save_pretrained(output)
-    metadata = artifact_metadata(config, model, tokenizer, seed, command)
-    metadata["metrics"] = metrics
-    if metadata["gpu"]:
-        torch, *_ = require_ml()
-        metadata["peak_cuda_memory_bytes"] = torch.cuda.max_memory_reserved()
-    save_metadata(output, metadata)
-
-
-def train_sft(config: dict, *, output_name: str = "sft", adapter: str | None = None, data_path: str | None = None, force_cpu: bool = False):
+@contextmanager
+def _reference_policy(model, policy: str):
+    """Score with the frozen starting adapter, then return to the trained one."""
     torch, *_ = require_ml()
-    seed = int(config["training"]["seed"])
-    seed_everything(seed)
-    data_file = Path(data_path) if data_path else rooted(config, config["data"]["train"])
-    rows = _limit(read_jsonl(data_file), int(config["data"].get("max_train_examples", 0)))
-    model, tokenizer = load_model(config, adapter=adapter, train=True, force_cpu=force_cpu)
-    model.train()
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
-    optimizer = _optimizer(model, config)
-    output = rooted(config, config["training"]["output_dir"]) / output_name
-    output.mkdir(parents=True, exist_ok=True)
-    max_length = int(config["training"]["max_length"])
-    accumulation = max(1, int(config["training"]["gradient_accumulation_steps"]))
-    epochs = int(config["training"]["epochs"])
-    max_steps = int(config["training"].get("max_steps", 0))
-    steps, loss_sum, examples_seen, training_tokens = 0, 0.0, 0, 0
-    started = time.time()
-    optimizer.zero_grad(set_to_none=True)
-    for epoch in range(epochs):
-        order = torch.randperm(len(rows)).tolist()
-        for position, index in enumerate(order):
-            row = rows[index]
-            prompt = encode_prompt(tokenizer, row)
-            target = encode_target(tokenizer, row)
-            if len(prompt) + len(target) > max_length:
-                raise ValueError(f"{row['id']}: tokenized example exceeds max_length={max_length}")
-            training_tokens += len(prompt) + len(target)
-            ids = _ids(torch, prompt + target, _device(model))
-            labels = ids.clone()
-            labels[:, :len(prompt)] = -100
-            loss = model(input_ids=ids, labels=labels).loss / accumulation
-            loss.backward()
-            loss_sum += float(loss.detach()) * accumulation
-            examples_seen += 1
-            if (position + 1) % accumulation == 0 or position == len(order) - 1:
-                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
-                steps += 1
-                if max_steps and steps >= max_steps:
-                    break
-        if max_steps and steps >= max_steps:
-            break
-    metrics = {"optimizer_steps": steps, "mean_loss_per_example": loss_sum / max(1, examples_seen), "wall_seconds": time.time() - started, "gpu_hours": (time.time() - started) / 3600 if torch.cuda.is_available() else None, "train_examples": len(rows), "examples_seen": examples_seen, "training_tokens": training_tokens, "tokens_per_second": training_tokens / max(time.time() - started, 1e-6)}
-    _save(model, tokenizer, output, config, seed, "sft", metrics)
-    return output
+    with torch.no_grad():
+        model.set_adapter(REFERENCE)
+        try:
+            yield
+        finally:
+            model.set_adapter(policy)
 
 
-def train_preferences(config: dict, method: str, *, force_cpu: bool = False):
-    if method not in {"dpo", "simpo"}:
-        raise ValueError(method)
-    torch, *_ = require_ml()
-    seed = int(config["training"]["seed"])
-    seed_everything(seed)
-    prefs = read_preferences(rooted(config, config["data"]["preferences"]))
-    adapter_path = rooted(config, config["training"].get("sft_adapter", "outputs/sft"))
-    model, tokenizer = load_model(config, adapter=adapter_path, train=True, force_cpu=force_cpu)
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
-    policy_adapter = model.active_adapters[0]
-    if method == "dpo":
-        # Keep an immutable copy of the starting SFT adapter in the same base model.
-        from peft import get_peft_model_state_dict, set_peft_model_state_dict
-        reference_config = copy.deepcopy(model.peft_config[policy_adapter])
-        model.add_adapter("sft_reference", reference_config)
-        starting_state = get_peft_model_state_dict(model, adapter_name=policy_adapter)
-        set_peft_model_state_dict(model, starting_state, adapter_name="sft_reference")
-        for name, parameter in model.named_parameters():
-            if "sft_reference" in name:
-                parameter.requires_grad_(False)
-        model.set_adapter(policy_adapter)
+def _load_policy(config: dict, trainer: Trainer, adapter: Path, *, reference: bool, force_cpu: bool):
+    """Load the trained adapter (from a checkpoint when resuming) and the frozen starting one."""
+    model, tokenizer = load_model(config, adapter=trainer.checkpoint or adapter, train=True, force_cpu=force_cpu)
+    policy = model.active_adapters[0]
+    if reference:
+        model.load_adapter(str(adapter), adapter_name=REFERENCE, is_trainable=False)
+        model.set_adapter(policy)
     # Policy and frozen-reference scores must not include adapter dropout.
     disable_dropout(model)
     model.train()
-    optimizer = _optimizer(model, config)
-    output = rooted(config, config["training"]["output_dir"]) / method
-    output.mkdir(parents=True, exist_ok=True)
-    beta = float(config["training"].get("beta", 0.1))
-    gamma = float(config["training"].get("simpo_gamma", 0.5))
-    accumulation = max(1, int(config["training"]["gradient_accumulation_steps"]))
-    steps, loss_sum, pairs_seen, pref_tokens, started = 0, 0.0, 0, 0, time.time()
-    optimizer.zero_grad(set_to_none=True)
-    for epoch in range(int(config["training"]["epochs"])):
-        order = torch.randperm(len(prefs)).tolist()
-        for j, idx in enumerate(order):
-            row = prefs[idx]
-            prompt = list(row["prompt_ids"])
-            chosen = list(row["chosen_ids"])
-            rejected = list(row["rejected_ids"])
-            pref_tokens += len(prompt) + len(chosen) + len(rejected)
-            if method == "dpo":
-                # Reference is the frozen starting SFT policy (base + original adapter).
-                with torch.no_grad():
-                    model.set_adapter("sft_reference")
-                    ref_chosen, ref_rejected = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
-                    model.set_adapter(policy_adapter)
-            chosen_logp, rejected_logp = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
-            chosen_mean = chosen_logp / max(1, len(chosen))
-            rejected_mean = rejected_logp / max(1, len(rejected))
-            if method == "dpo":
-                margin = beta * ((chosen_logp - ref_chosen) - (rejected_logp - ref_rejected))
-                loss = -torch.nn.functional.logsigmoid(margin).mean()
-            else:
-                loss = -torch.nn.functional.logsigmoid(beta * (chosen_mean - rejected_mean) - gamma).mean()
-            (loss / accumulation).backward()
-            loss_sum += float(loss.detach())
-            pairs_seen += 1
-            if (j + 1) % accumulation == 0 or j == len(order) - 1:
-                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                optimizer.step(); optimizer.zero_grad(set_to_none=True); steps += 1
-                if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
-                    break
-        if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
-            break
-    metrics = {"optimizer_steps": steps, "mean_preference_loss": loss_sum / max(1, pairs_seen), "wall_seconds": time.time() - started, "gpu_hours": (time.time() - started) / 3600 if torch.cuda.is_available() else None, "preference_pairs": len(prefs), "pairs_seen": pairs_seen, "training_tokens": pref_tokens, "tokens_per_second": pref_tokens / max(time.time() - started, 1e-6), "method": method}
-    if method == "dpo":
-        model.set_adapter(policy_adapter)
-        model.delete_adapter("sft_reference")
-    _save(model, tokenizer, output, config, seed, method, metrics)
-    return output
+    return model, tokenizer, policy
+
+
+def train_sft(config: dict, *, output_name: str = "sft", adapter: str | None = None, data_path: str | None = None, force_cpu: bool = False, resume: bool = False):
+    cfg = config["training"]
+    data_file = Path(data_path) if data_path else rooted(config, config["data"]["train"])
+    trainer = Trainer(config, "sft", rooted(config, cfg["output_dir"]) / output_name, data_file=data_file, adapter=adapter, resume=resume)
+    seed_everything(trainer.seed)
+    rows = _limit(read_jsonl(data_file), int(config["data"].get("max_train_examples", 0)))
+    model, tokenizer = load_model(config, adapter=trainer.checkpoint or adapter, train=True, force_cpu=force_cpu)
+    pairs = [(list(encode_prompt(tokenizer, row)), encode_target(tokenizer, row)) for row in rows]
+    for row, (prompt, target) in zip(rows, pairs):
+        if len(prompt) + len(target) > int(cfg["max_length"]):
+            raise ValueError(f"{row['id']}: tokenized example exceeds max_length={cfg['max_length']}")
+    trainer.start(model, tokenizer, _optimizer(model, config), policy=model.active_adapters[0], examples=len(rows), batch_size=int(cfg.get("batch_size", 1)))
+    for indices in trainer.batches():
+        batch = [pairs[index] for index in indices]
+        logps, mask = sequence_logprobs(model, batch, tokenizer.pad_token_id)
+        # Average tokens within each example, so examples weigh the same at any batch size.
+        losses = -logps.sum(dim=-1) / mask.sum(dim=-1).clamp(min=1)
+        trainer.backward(losses.sum() / trainer.batch_size)
+        trainer.add(loss=float(losses.detach().sum()), loss_count=len(batch), tokens=sum(len(prompt) + len(target) for prompt, target in batch))
+        trainer.step_if_due()
+    totals = trainer.totals
+    return trainer.finish({"mean_loss_per_example": totals["loss"] / totals["loss_count"], "train_examples": len(rows), "examples_seen": totals["loss_count"], "training_tokens": totals["tokens"]})
+
+
+def train_preferences(config: dict, method: str, *, force_cpu: bool = False, resume: bool = False):
+    if method not in {"dpo", "simpo"}:
+        raise ValueError(method)
+    torch, *_ = require_ml()
+    cfg = config["training"]
+    data_file = rooted(config, config["data"]["preferences"])
+    adapter = rooted(config, cfg.get("sft_adapter", "outputs/sft"))
+    trainer = Trainer(config, method, rooted(config, cfg["output_dir"]) / method, data_file=data_file, adapter=adapter, resume=resume)
+    seed_everything(trainer.seed)
+    prefs = read_preferences(data_file)
+    model, tokenizer, policy = _load_policy(config, trainer, adapter, reference=method == "dpo", force_cpu=force_cpu)
+    beta = float(cfg.get("beta", 0.1))
+    gamma = float(cfg.get("simpo_gamma", 0.5))
+    trainer.start(model, tokenizer, _optimizer(model, config), policy=policy, examples=len(prefs))
+    for (index,) in trainer.batches():
+        row = prefs[index]
+        prompt, chosen, rejected = (list(row[field]) for field in ("prompt_ids", "chosen_ids", "rejected_ids"))
+        if method == "dpo":
+            with _reference_policy(model, policy):
+                ref_chosen, ref_rejected = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
+        chosen_logp, rejected_logp = completion_logprobs(model, prompt, [chosen, rejected], tokenizer.pad_token_id)[0].sum(dim=-1)
+        if method == "dpo":
+            margin = beta * ((chosen_logp - ref_chosen) - (rejected_logp - ref_rejected))
+        else:
+            margin = beta * (chosen_logp / len(chosen) - rejected_logp / len(rejected)) - gamma
+        loss = -torch.nn.functional.logsigmoid(margin)
+        trainer.backward(loss)
+        trainer.add(loss=float(loss.detach()), loss_count=1, tokens=len(prompt) + len(chosen) + len(rejected))
+        trainer.step_if_due()
+    totals = trainer.totals
+    return trainer.finish({"mean_preference_loss": totals["loss"] / totals["loss_count"], "preference_pairs": len(prefs), "pairs_seen": totals["loss_count"], "training_tokens": totals["tokens"], "method": method})
 
 
 def read_preferences(path: Path) -> list[dict[str, Any]]:
@@ -229,66 +186,59 @@ def read_preferences(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def train_grpo(config: dict, *, force_cpu: bool = False):
+def train_grpo(config: dict, *, force_cpu: bool = False, resume: bool = False):
     torch, *_ = require_ml()
-    seed = int(config["training"]["seed"])
-    seed_everything(seed)
-    # Binary exact-call reward is meaningful on complete searches. Controls stay in
-    # SFT and held-out evaluation until an independently validated reply judge exists.
-    rows = [row for row in _limit(read_jsonl(rooted(config, config["data"]["train"])), int(config["data"].get("max_train_examples", 0))) if row["expected_action"] == "call"]
-    if not rows:
-        raise ValueError("GRPO needs at least one complete-call prompt from the training split")
-    adapter_path = rooted(config, config["training"].get("sft_adapter", "outputs/sft"))
-    model, tokenizer = load_model(config, adapter=adapter_path, train=True, force_cpu=force_cpu)
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
-    disable_dropout(model)
-    optimizer = _optimizer(model, config)
-    output = rooted(config, config["training"]["output_dir"]) / "grpo"
-    output.mkdir(parents=True, exist_ok=True)
-    samples = int(config["training"].get("grpo_samples", 4))
+    cfg = config["training"]
+    samples = int(cfg.get("grpo_samples", 4))
     if samples < 2:
         raise ValueError("GRPO needs at least two responses per prompt")
-    max_new = int(config["training"]["max_new_tokens"])
-    temperature = float(config["training"].get("grpo_temperature", 0.8))
-    accumulation = max(1, int(config["training"]["gradient_accumulation_steps"]))
-    steps, reward_sum, skipped, rollout_tokens, rollout_groups, pending, started = 0, 0.0, 0, 0, 0, 0, time.time()
-    optimizer.zero_grad(set_to_none=True)
-    for epoch in range(int(config["training"]["epochs"])):
-        order = torch.randperm(len(rows)).tolist()
-        for j, idx in enumerate(order):
-            row = rows[idx]
-            prompt = encode_prompt(tokenizer, row)
-            prompt_tensor = _ids(torch, prompt, _device(model))
-            model.eval()
-            with torch.no_grad():
-                generated = model.generate(input_ids=prompt_tensor, do_sample=True, temperature=temperature, num_return_sequences=samples, max_new_tokens=max_new, pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id)
-            completions = [trim_completion(generated[n, len(prompt):].tolist(), tokenizer.eos_token_id) for n in range(samples)]
-            if any(len(prompt) + len(completion) > int(config["training"]["max_length"]) for completion in completions):
-                raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or length")
-            decoded = [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
-            rewards = [float(score_prediction(parse_generated(text), row)["pass"]) for text in decoded]
-            reward_sum += sum(rewards) / samples
-            rollout_tokens += sum(len(completion) for completion in completions)
-            rollout_groups += 1
-            mean = sum(rewards) / samples
-            variance = sum((reward - mean) ** 2 for reward in rewards) / samples
-            scale = math.sqrt(variance)
-            if scale < 1e-8:
-                skipped += 1
-            else:
-                advantages = torch.tensor([(reward - mean) / (scale + 1e-4) for reward in rewards], device=_device(model))
-                model.train()
-                logps, mask = completion_logprobs(model, prompt, completions, tokenizer.pad_token_id)
-                (grpo_loss(logps, mask, advantages) / accumulation).backward()
-                pending += 1
-            if pending and (pending >= accumulation or j == len(order) - 1):
-                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
-                optimizer.step(); optimizer.zero_grad(set_to_none=True); steps += 1; pending = 0
-                if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
-                    break
-        if config["training"].get("max_steps", 0) and steps >= int(config["training"]["max_steps"]):
-            break
-    metrics = {"optimizer_steps": steps, "mean_sample_reward": reward_sum / max(1, rollout_groups), "zero_variance_groups_skipped": skipped, "rollout_groups": rollout_groups, "sampled_tokens": rollout_tokens, "tokens_per_second": rollout_tokens / max(time.time() - started, 1e-6), "rollouts_per_prompt": samples, "wall_seconds": time.time() - started, "gpu_hours": (time.time() - started) / 3600 if torch.cuda.is_available() else None}
-    _save(model, tokenizer, output, config, seed, "grpo", metrics)
-    return output
+    data_file = rooted(config, config["data"]["train"])
+    adapter = rooted(config, cfg.get("sft_adapter", "outputs/sft"))
+    trainer = Trainer(config, "grpo", rooted(config, cfg["output_dir"]) / "grpo", data_file=data_file, adapter=adapter, resume=resume)
+    seed_everything(trainer.seed)
+    # Binary exact-call reward is meaningful on complete searches. Controls stay in
+    # SFT and held-out evaluation until an independently validated reply judge exists.
+    rows = [row for row in _limit(read_jsonl(data_file), int(config["data"].get("max_train_examples", 0))) if row["expected_action"] == "call"]
+    if not rows:
+        raise ValueError("GRPO needs at least one complete-call prompt from the training split")
+    model, tokenizer, policy = _load_policy(config, trainer, adapter, reference=True, force_cpu=force_cpu)
+    max_new = int(cfg["max_new_tokens"])
+    temperature = float(cfg.get("grpo_temperature", 0.8))
+    eos_id, pad_id = tokenizer.eos_token_id, tokenizer.pad_token_id
+    trainer.start(model, tokenizer, _optimizer(model, config), policy=policy, examples=len(rows))
+    for (index,) in trainer.batches():
+        row = rows[index]
+        prompt = list(encode_prompt(tokenizer, row))
+        prompt_tensor = _ids(torch, prompt, _device(model))
+        model.eval()
+        with torch.no_grad():
+            generated = model.generate(input_ids=prompt_tensor, do_sample=True, temperature=temperature, num_return_sequences=samples, max_new_tokens=max_new, pad_token_id=pad_id, eos_token_id=eos_id)
+        completions = [trim_completion(generated[n, len(prompt):].tolist(), eos_id) for n in range(samples)]
+        if any(len(prompt) + len(completion) > int(cfg["max_length"]) for completion in completions):
+            raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or length")
+        decoded = [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
+        parsed = [parse_generated(text) for text in decoded]
+        passed = [bool(score_prediction(prediction, row)["pass"]) for prediction in parsed]
+        rewards = [float(ok) for ok in passed]
+        mean = sum(rewards) / samples
+        scale = math.sqrt(sum((reward - mean) ** 2 for reward in rewards) / samples)
+        outcome = "all_correct" if all(passed) else "mixed" if any(passed) else "all_wrong"
+        trainer.add(**{f"group:{row['language']}:{outcome}": 1}, rollouts=samples, reward=sum(rewards), passed=sum(passed), tokens=sum(map(len, completions)), truncated=sum(eos_id not in completion for completion in completions))
+        if scale < 1e-8:
+            trainer.add(skipped=1)
+        else:
+            advantages = torch.tensor([(reward - mean) / (scale + 1e-4) for reward in rewards], device=_device(model))
+            model.train()
+            with _reference_policy(model, policy):
+                reference, _ = completion_logprobs(model, prompt, completions, pad_id)
+            logps, mask = completion_logprobs(model, prompt, completions, pad_id)
+            loss = grpo_loss(logps, mask, advantages)
+            trainer.backward(loss)
+            # Per-token KL estimate, reported only; it is zero where the mask is zero.
+            gap = reference - logps.detach()
+            trainer.add(loss=float(loss.detach()), loss_count=1, kl=float((gap.exp() - gap - 1).sum()), kl_tokens=float(mask.sum()))
+        trainer.step_if_due(rollout={"id": row["id"], "language": row["language"], "completions": [
+            {"text": text, "parsed": prediction, "reward": reward} for text, prediction, reward in zip(decoded, parsed, rewards)]})
+    totals = trainer.totals
+    groups = totals["rollouts"] // samples
+    return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples})

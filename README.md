@@ -45,7 +45,27 @@ python scripts/evaluate.py --config configs/experiment.yaml --run all --split te
 python scripts/compare_results.py --config configs/experiment.yaml --split test
 ```
 
-Each branch starts from its specified checkpoint; DPO, SimPO and GRPO start from `outputs/sft`. Continued SFT cases and preference pairs are mined only from errors on the train split. GRPO trains only on complete-call requests: no-call prompts remain in SFT and evaluation until a semantic reply judge is validated. Set data, seed, compute budget and adapter options in the YAML. Keep runs and final test access separate during model selection.
+Each branch starts from its specified checkpoint; DPO, SimPO and GRPO start from `outputs/sft`. Continued SFT cases and preference pairs are mined only from errors on the train split. GRPO trains only on complete-call requests: no-call prompts remain in SFT and evaluation until a semantic reply judge is validated. Set data, seed, compute budget and adapter options in the YAML.
+
+### Logs, checkpoints and resuming
+
+Each run writes `train_log.jsonl` to its output directory, and GRPO also samples its generations into `rollouts.jsonl`. Every `save_steps` updates it saves `checkpoints/step-<N>/`. To continue an interrupted run, repeat its command with `--resume`:
+
+```bash
+python scripts/train_grpo.py --config configs/experiment.yaml --resume
+```
+
+Resuming restores the optimizer, random state and position in the data. It stops with an error if the training settings, dataset or starting adapter changed. Without `--resume`, a run will not start in a directory that already has checkpoints; move its `checkpoints` directory away first.
+
+To compare checkpoints, evaluate each on the validation split. Evaluated checkpoints are kept; others are pruned to the newest `save_total_limit`.
+
+```bash
+python scripts/evaluate.py --config configs/experiment.yaml --run grpo --split validation --adapter outputs/grpo/checkpoints/step-50
+```
+
+### Keeping comparisons fair
+
+Keep runs and final test access separate during model selection.
 
 Evaluation metrics require exactly one correct tool call for a valid search and zero calls for controls. The automatic control score only verifies that a reply exists; it flags semantic review as required. Review no-call answers separately. For a 400-case independent pt-PT search test, report exact counts and a one-sided exact binomial confidence bound; 388/400 is the minimum count for a lower bound of at least 95%. The included pilot cannot establish 95%.
 
