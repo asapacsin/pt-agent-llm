@@ -345,7 +345,10 @@ class Sandbox:
     def run(self, command: Sequence[str], *, timeout: float | None = None) -> ExecResult:
         """Execute `command` as argv. Nothing is ever handed to a host shell."""
         if self._closed:
-            raise RuntimeError("sandbox is closed")
+            # SandboxUnavailable, not RuntimeError: ToolEnvironment turns an ordinary tool error into
+            # an observation for the policy, and a rollout that keeps asking for work after its
+            # workspace was torn down must end the run instead.
+            raise SandboxUnavailable("sandbox is closed; this rollout has been torn down")
         if not command or not all(isinstance(part, str) for part in command):
             raise ValueError("command must be a non-empty argv of strings")
         if any("\0" in part for part in command):
@@ -424,6 +427,10 @@ class Sandbox:
         outside regardless, because nothing else is mounted. Here it stops an
         attacker-chosen path from making the trainer itself open a file in the repo.
         """
+        if self._closed:
+            # These tools run as the trainer, outside the namespace. After teardown the directory
+            # is gone, so a stray call would mkdir it back and leave a workspace behind forever.
+            raise SandboxUnavailable("sandbox is closed; its workspace must not be recreated")
         candidate = str(relative).replace("\\", "/")
         if candidate == CHILD_WORKSPACE:
             candidate = ""

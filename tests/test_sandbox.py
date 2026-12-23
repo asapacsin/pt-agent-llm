@@ -724,9 +724,13 @@ class EscapeTests(unittest.TestCase):
 
     def test_cannot_use_the_network(self):
         self.assert_blocked(NETWORK_PROBE)
-        for tool in ("curl", "wget"):
-            result = self.sandbox.run_shell(f"{tool} -sS --max-time 3 https://example.invalid || echo {tool}-unavailable")
-            self.assertNotEqual(0, result.returncode if f"{tool}-unavailable" not in result.stdout else 0, result.stdout)
+        for tool, flags in (("curl", "-sS --max-time 5"), ("wget", "-q --timeout=5 -O-")):
+            located = self.sandbox.run_shell(f"command -v {tool} >/dev/null 2>&1 && echo present || echo absent")
+            if "present" not in located.stdout:
+                continue  # The runner has no such tool; the syscall-level probe above already decided.
+            for target in ("https://example.invalid/", "http://1.1.1.1/"):
+                result = self.sandbox.run_shell(f"{tool} {flags} {target}")
+                self.assertNotEqual(0, result.returncode, f"{tool} {target} reached the network: {result.stdout[:200]}")
 
     def test_cannot_see_the_training_process(self):
         self.assert_blocked(PROCESS_PROBE.format(host_pid=os.getpid()))
@@ -862,8 +866,17 @@ class LegitimateExecutionTests(unittest.TestCase):
         self.assertTrue((self.run_dir / "rollouts" / marker).exists())
         self.sandbox.close()
         self.assertFalse((self.run_dir / "rollouts" / marker).exists())
-        with self.assertRaises(RuntimeError):
-            self.sandbox.run_shell("true")
+        # Every entry point must refuse, and refuse without putting the directory back: the file
+        # tools run as the trainer, where mkdir -p would happily resurrect a torn-down workspace.
+        for label, attempt in (("run", lambda: self.sandbox.run_shell("true")),
+                               ("python", lambda: self.sandbox.run_python("print(1)")),
+                               ("write", lambda: self.sandbox.write_file("after-close.txt", "x")),
+                               ("read", lambda: self.sandbox.read_file("after-close.txt")),
+                               ("list", lambda: self.sandbox.list_files())):
+            with self.subTest(label):
+                with self.assertRaises(sb.SandboxUnavailable):
+                    attempt()
+        self.assertFalse((self.run_dir / "rollouts" / marker).exists(), "a closed sandbox recreated its workspace")
 
     def test_a_run_leaves_no_workspace_behind_when_the_tool_raises(self):
         # The trainer raises out of an episode often enough that cleanup cannot depend on a tidy

@@ -154,6 +154,15 @@ by a `SIGKILL`ed previous run, and refuses to touch anything that is not a
 `rollouts/<id>` directory owned by the run, so a misconfigured `output_dir` cannot turn
 cleanup into `rm -rf`.
 
+After teardown the object refuses everything — `run`, `run_shell`, `run_python`, `read_file`,
+`write_file` and `list_files` all raise `SandboxUnavailable`. The two halves matter separately.
+`ToolEnvironment.call` converts an ordinary tool error into an observation for the policy but
+re-raises `SandboxUnavailable` so the run stops, and a rollout that asks for work after its
+workspace is gone is exactly the case that must not become an observation. And because the file
+tools run as the trainer, `write_file` on a closed sandbox would `mkdir -p` the torn-down
+directory back into existence and leave it there; the refusal lives in `resolve()`, the single
+choke point all three file tools pass through.
+
 ### Process, resource and descriptor limits
 
 - `--die-with-parent` plus `PR_SET_PDEATHSIG`, so killing the supervisor kills the tree.
@@ -310,14 +319,14 @@ resumable.
 | # | Requirement | Mechanism |
 | --- | --- | --- |
 | 1 | OS-level isolation, no Docker | `bwrap` namespaces; `SandboxUnavailable` otherwise |
-| 2 | Only assigned workspace writable | `--bind workdir /workspace`; everything else `ro-bind-try`; `/tmp` tmpfs |
+| 2 | Only assigned workspace writable | `--bind <rollout dir> /workspace`; everything else `ro-bind-try`; `/tmp` tmpfs |
 | 3 | No hidden tests, references, reward code, credentials, sibling rollouts | repo/`$HOME`/`outputs` never mounted; per-rollout dir; scrubbed env |
 | 4 | Every tool call sandboxed | `agent_env` has one runner, and it is the sandbox |
 | 5 | No network by default | `--unshare-all`, `--share-net` never passed |
 | 6 | Reward and hidden eval outside the sandbox | `rewardd` process, pipes only |
 | 7 | Only authorized feedback returned | disclosure modes, fixed reason codes, no reference values |
 | 8 | No bypass via children, symlinks, env, fds, other tools | namespace inheritance, `lstat` source checks, `resolve()` refusing symlinked workspace paths, `--clearenv`, `close_fds` + 3 pipes, no second runner |
-| 9 | Per-rollout workspace and cleanup | `0o700` dir per rollout, `finally` + `finalize` teardown, verified empty, boot sweep |
+| 9 | Per-rollout workspace and cleanup | `0o700` dir per rollout, `finally` + `finalize` teardown, verified empty, boot sweep, every entry point refuses after teardown |
 | 10 | Automated escape tests | `tests/test_sandbox.py` |
 
 ## Verification
