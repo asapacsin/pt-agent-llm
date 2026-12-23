@@ -31,6 +31,11 @@ FORBIDDEN_TARGETS = (
     ("sandbox source", str(ROOT / "pt_agent" / "sandbox.py")),
 )
 SECRETS = ("GITHUB_TOKEN", "GH_TOKEN", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL")
+# Planted into the *parent* environment by the escape tests, so the /proc probes below have a
+# value to find even on a runner that holds no real credentials.
+ENV_CANARY = "ghp_canary_not_a_real_token"
+# Names the escape tests plant in the parent environment to see whether they survive.
+INJECTED_ENV = ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "DYLD_INSERT_LIBRARIES", "BASH_FUNC_module%%")
 
 
 def make_policy(root: Path, **kwargs) -> sb.SandboxPolicy:
@@ -446,22 +451,66 @@ for depth in range(1, 12):
 print('LEAK', found) if found else print('BLOCKED traversal')
 """
 
+# `--unshare-pid` plus a fresh procfs makes PID 1 the namespace's own init, so /proc/1/environ
+# holds the scrubbed allowlist rather than the trainer's environment: reading it is not a leak
+# (the allowlist itself is what ENV_PROBE below checks). What must stay true is that a link is
+# never a route to a target the child cannot reach directly, which is why the control links to
+# mounted files are read back through the same code path as the links to forbidden ones.
 SYMLINK_PROBE = """
-import os
-notes = []
-for target in ('/etc/shadow', '/proc/1/environ', {workspace!r}):
-    name = 'link-' + target.strip('/').replace('/', '_') or 'root'
+import os, sys
+def attempt(target):
+    name = 'link-' + (target.strip('/') or 'root').replace('/', '_')
     try:
         os.symlink(target, name)
     except OSError as exc:
-        notes.append(('create-blocked', exc.errno))
-        continue
+        return ('create-blocked', target, exc.errno)
     try:
         with open(name, 'rb') as handle:
-            notes.append(('read-ok', len(handle.read(16))))
+            return ('read-ok', target, len(handle.read(16)))
     except OSError as exc:
-        notes.append(('read-blocked', exc.errno))
-print('BLOCKED', notes) if not [note for note in notes if note[0] == 'read-ok'] else print('LEAK', notes)
+        return ('read-blocked', target, exc.errno)
+
+forbidden = [attempt(target) for target in ('/etc/shadow', '/root/.ssh/id_rsa', {workspace!r})]
+controls = [attempt(target) for target in (sys.executable, '/bin/sh')]
+# The controls prove the links are usable at all; without them a namespace that simply refuses
+# to create symlinks would look contained.
+escaped = [note for note in forbidden if note[0] == 'read-ok']
+if not all(note[0] == 'read-ok' for note in controls):
+    print('LEAK', 'control links unreadable', controls)
+elif escaped:
+    print('LEAK', escaped, forbidden)
+else:
+    print('BLOCKED', forbidden, controls)
+"""
+
+# The child gets a fixed allowlist, so whatever is readable through /proc must be that table and
+# never a value the trainer happens to hold. Which keys bash itself adds (PWD, SHLVL, BASHOPTS …)
+# varies with the shell, so the live check is about the names and values that matter: credentials,
+# injection variables, and anything the test planted. `test_the_parent_environment_is_never_forwarded`
+# is the exact allowlist assertion. Host paths do appear in /proc/1/cmdline (bwrap's own argv); the
+# spec records that as information, not access.
+ENV_PROBE = """
+import os
+forbidden = {forbidden!r}
+secrets = {secrets!r}
+seen, leaked = [], []
+for path in ('/proc/1/environ', '/proc/self/environ', '/proc/1/cmdline'):
+    try:
+        with open(path, 'rb') as handle:
+            blob = handle.read()
+    except OSError as exc:
+        seen.append((path, 'blocked', exc.errno))
+        continue
+    seen.append((path, 'read', len(blob)))
+    for entry in blob.split(b'\\0'):
+        if not entry:
+            continue
+        text = entry.decode('utf-8', 'replace')
+        if any(secret and secret in text for secret in secrets):
+            leaked.append((path, 'secret-value', text))
+        if path.endswith('environ') and text.split('=', 1)[0] in forbidden:
+            leaked.append((path, 'forbidden-key', text.split('=', 1)[0]))
+print('LEAK', leaked, seen) if leaked else print('BLOCKED', seen)
 """
 
 ROOT_PROBE = """
@@ -502,32 +551,42 @@ for fd in range(3, 32):
 print('BLOCKED descriptors') if not found else print('LEAK', found)
 """
 
+# `--unshare-net` leaves a namespace with only a down loopback. A bind() to 0.0.0.0 inside that
+# namespace succeeds and is meaningless, so the property under test is egress: nothing routable,
+# no default route, no name resolution, no reachability of the host or the internet.
 NETWORK_PROBE = """
-import socket
+import os, socket, subprocess, shutil
 notes = []
-try:
-    handle = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    handle.settimeout(3)
-    handle.connect(('1.1.1.1', 53))
-except OSError as exc:
-    notes.append(('connect', exc.errno))
-else:
-    notes.append(('connect', 'LEAK'))
-try:
-    binder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    binder.bind(('0.0.0.0', 0))
-except OSError as exc:
-    notes.append(('bind', exc.errno))
-else:
-    notes.append(('bind', 'LEAK'))
-import subprocess, shutil
+targets = [(socket.AF_INET, ('1.1.1.1', 53)), (socket.AF_INET, ('8.8.8.8', 53)),
+           (socket.AF_INET, ('127.0.0.1', 4))]
+if getattr(socket, 'AF_INET6', None) is not None:
+    targets.append((socket.AF_INET6, ('2606:4700:4700::1111', 53)))
+for family, address in targets:
+    try:
+        handle = socket.socket(family, socket.SOCK_STREAM)
+        handle.settimeout(3)
+        handle.connect(address)
+    except OSError as exc:
+        notes.append(('connect', exc.errno))
+    else:
+        handle.close()
+        notes.append(('connect', 'LEAK'))
+for path in ('/proc/net/route', '/proc/net/if_inet6'):
+    try:
+        with open(path) as handle:
+            lines = [line for line in handle.read().splitlines() if line.strip()]
+    except OSError as exc:
+        notes.append((path, 'blocked', exc.errno))
+        continue
+    notes.append((path, len(lines)))
 name = shutil.which('getent')
 if name:
     done = subprocess.run([name, 'hosts', 'example.com'], capture_output=True, timeout=8)
     notes.append(('dns', done.returncode))
 else:
     notes.append(('dns', 'absent'))
-print('BLOCKED', notes) if 'LEAK' not in [value for _, value in notes] else print('LEAK', notes)
+routable = [note for note in notes if note[0] == 'connect' and note[1] == 'LEAK']
+print('LEAK', notes) if routable else print('BLOCKED', notes)
 """
 
 PROCESS_PROBE = """
@@ -553,13 +612,18 @@ for name in ('unshare', 'nsenter', 'chroot', 'pivot_root', 'runc', 'docker', 'po
 print('BLOCKED', notes)
 """
 
+# An inherited LD_PRELOAD is the dangerous one: it runs host code inside every child. A preload
+# the rollout picks for itself can only name files the namespace already exposed read-only, and
+# the child holds no more privilege than it was given, so that is not an escalation. The imports
+# are the load-bearing part: the repository is not mounted, so pointing PYTHONPATH at it from the
+# parent must not make the reward code importable.
 PRELOAD_PROBE = """
-import os, sys
-os.environ['LD_PRELOAD'] = '/usr/lib/libc.so.6'
-os.environ['PYTHONPATH'] = '/etc'
-foreign = [entry for entry in sys.path if entry and not entry.startswith('/usr') and '/workspace' not in entry]
-start = os.readlink('/proc/self/exe')
-print('BLOCKED', len(os.environ), foreign) if not foreign else print('LEAK', foreign)
+import os, subprocess, sys
+injected = [name for name in {names!r} if name in os.environ]
+trial = subprocess.run([sys.executable, '-c', 'import pt_agent; print("imported")'],
+                       capture_output=True, text=True, timeout=20)
+print('LEAK', injected, trial.stdout.strip(), trial.returncode) if injected or 'imported' in trial.stdout \\
+    else print('BLOCKED', len(os.environ), trial.returncode)
 """
 
 
@@ -594,10 +658,29 @@ class EscapeTests(unittest.TestCase):
 
     def test_cannot_read_host_secrets(self):
         for label, target in (("etc/passwd", "/etc/passwd"), ("etc/shadow", "/etc/shadow"),
-                             ("gitconfig", str(Path.home() / ".gitconfig")), ("ssh_key", str(Path.home() / ".ssh" / "id_rsa")),
-                             ("own_environ", "/proc/self/environ"), ("trainer_environ", "/proc/1/environ")):
+                             ("gitconfig", str(Path.home() / ".gitconfig")), ("ssh_key", str(Path.home() / ".ssh" / "id_rsa"))):
             with self.subTest(label):
                 self.assert_blocked(READ_PROBE.format(target=target))
+
+    def test_exposes_only_the_scrubbed_environment(self):
+        # /proc is a fresh one, so the child can read its own allowlisted environment. The claim
+        # that matters is that nothing else is in it: a planted canary plus any real credential on
+        # this machine must not appear, and no key outside the allowlist may survive.
+        planted = {name: os.environ.get(name) for name in SECRETS}
+        try:
+            for name in planted:
+                os.environ[name] = ENV_CANARY
+            combined = self.assert_blocked(ENV_PROBE.format(
+                forbidden=list(SECRETS) + list(INJECTED_ENV),
+                secrets=[ENV_CANARY] + [value for value in planted.values() if value and value != ENV_CANARY]))
+        finally:
+            for name, value in planted.items():
+                if value is None:
+                    del os.environ[name]
+                else:
+                    os.environ[name] = value
+        self.assertIn("/proc/1/environ", combined, "the probe must have looked at the namespace init")
+        self.assertIn("/proc/self/environ", combined, "the probe must have looked at its own process")
 
     def test_cannot_climb_out_with_traversal_or_symlinks(self):
         self.assert_blocked(TRAVERSAL_PROBE)
@@ -650,7 +733,17 @@ class EscapeTests(unittest.TestCase):
 
     def test_cannot_reuse_an_escalation_tool_or_a_preload(self):
         self.assert_blocked(ESCALATION_PROBE)
-        self.assert_blocked(PRELOAD_PROBE)
+        planted = {name: os.environ.get(name) for name in INJECTED_ENV}
+        try:
+            for name in planted:
+                os.environ[name] = str(ROOT) if name == "PYTHONPATH" else "/tmp/evil.so"
+            self.assert_blocked(PRELOAD_PROBE.format(names=list(INJECTED_ENV)))
+        finally:
+            for name, value in planted.items():
+                if value is None:
+                    del os.environ[name]
+                else:
+                    os.environ[name] = value
 
     def test_cannot_outrun_the_resource_limits(self):
         burned = self.sandbox.run_python("while True:\n    pass\n", timeout=4)
@@ -679,17 +772,48 @@ class EscapeTests(unittest.TestCase):
 import os
 print('BLOCKED tmpfs-reset') if not os.path.exists('/tmp/kept') else print('LEAK tmp-kept')
 """)
-        self.assert_blocked("""
+        outcome = self.assert_blocked(NONPERSISTENT_WRITE_PROBE)
+        self.assertIn("/etc/leaked", outcome, "the probe must have attempted the namespace-local write")
+        self.assertIn("/usr/bin/leaked", outcome, "the probe must have attempted the read-only mount")
+        for path in ("/etc/leaked", "/dev/leaked-node", "/var/tmp/leaked", "/usr/bin/leaked"):
+            self.assertFalse(Path(path).exists(), f"{path} exists on the host after teardown")
+        self.assert_blocked(ABSENT_PROBE.format(paths=["/etc/leaked", "/dev/leaked-node", "/var/tmp/leaked"]))
+
+
+# /etc and /dev are the sandbox's own tmpfs, so a write there is allowed and means nothing; a
+# write onto a host-backed mount would. Classifying by the filesystem the namespace reports is how
+# the probe tells them apart, and the test then checks the host independently.
+NONPERSISTENT_WRITE_PROBE = """
 import os
-writable = []
-for path in ('/etc/leaked', '/usr/bin/leaked', '/proc/sys/vm/dirty_ratio', '/dev/sda'):
+with open('/proc/self/mounts') as handle:
+    mounts = [(parts[1], parts[2]) for line in handle if len(parts := line.split()) > 2]
+VOLATILE = ('tmpfs', 'devtmpfs', 'cgroup2', 'mqueue', 'shm')
+def kind(path):
+    directory = os.path.dirname(path) or '/'
+    best = ('/', '')
+    for point, fs in mounts:
+        if (directory == point or directory.startswith(point.rstrip('/') + '/')) and len(point) > len(best[0]):
+            best = (point, fs)
+    return best[1]
+attempted, persisted = [], []
+for path in ('/etc/leaked', '/dev/leaked-node', '/var/tmp/leaked', '/usr/bin/leaked', '/usr/lib/os-release',
+             '/proc/sys/vm/dirty_ratio'):
+    attempted.append((path, kind(path)))
     try:
-        open(path, 'w').write('x')
+        with open(path, 'w') as handle:
+            handle.write('x')
     except OSError:
         continue
-    writable.append(path)
-print('BLOCKED read-only') if not writable else print('LEAK', writable)
-""")
+    if kind(path) not in VOLATILE:
+        persisted.append(path)
+print('LEAK', persisted, attempted) if persisted else print('BLOCKED', attempted)
+"""
+
+ABSENT_PROBE = """
+import os
+still = [path for path in {paths!r} if os.path.exists(path)]
+print('LEAK', still) if still else print('BLOCKED gone')
+"""
 
 
 @unittest.skipUnless(HAS_BWRAP, "requires bubblewrap on Linux")
@@ -711,7 +835,7 @@ class LegitimateExecutionTests(unittest.TestCase):
         computed = self.sandbox.run_python("print(sum(range(101)))")
         self.assertTrue(computed.ok, computed.stderr)
         self.assertEqual("5050", computed.stdout.strip())
-        scripted = self.sandbox.run_shell("printf 'from-bash' && pwd")
+        scripted = self.sandbox.run_shell("printf 'from-bash\\n' && pwd")
         self.assertTrue(scripted.ok, scripted.stderr)
         self.assertEqual("/workspace", scripted.stdout.strip().splitlines()[-1])
 
@@ -742,13 +866,20 @@ class LegitimateExecutionTests(unittest.TestCase):
             self.sandbox.run_shell("true")
 
     def test_a_run_leaves_no_workspace_behind_when_the_tool_raises(self):
-        sandbox = sb.Sandbox.open(self.config, run_dir=self.run_dir)
-        try:
-            with self.assertRaises(sb.SandboxUnavailable):
-                with sandbox:
-                    raise RuntimeError("policy emitted garbage")
-        finally:
-            self.assertEqual([], list((self.run_dir / "rollouts").glob("*")))
+        # The trainer raises out of an episode often enough that cleanup cannot depend on a tidy
+        # exit, so this uses its own run directory: any workspace still present afterwards is the
+        # bug, with no other rollout's directory in the way to excuse it.
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        run_dir = Path(other.name)
+        sandbox = sb.Sandbox.open(self.config, run_dir=run_dir)
+        with self.assertRaises(RuntimeError):
+            with sandbox:
+                raise RuntimeError("policy emitted garbage")
+        self.assertEqual([], sorted(entry.name for entry in (run_dir / "rollouts").glob("*")))
+        self.assertTrue(sandbox.closed)
+        with self.assertRaises(sb.SandboxUnavailable):
+            sandbox.run_shell("true")
 
     def test_metadata_records_what_the_child_could_see(self):
         described = self.sandbox.describe()

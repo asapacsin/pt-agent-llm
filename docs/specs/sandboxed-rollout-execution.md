@@ -1,12 +1,19 @@
 # Sandboxed rollout execution
 
-Status: implemented, **not yet verified**. The `bwrap` backend is the only execution path and
-there is no unsandboxed fallback. Containment has never been demonstrated: this work was written
-on a Windows host with no `bwrap`, no `unshare`, no Docker and no WSL, so only the
-backend-independent policy logic and the fail-closed behaviour have been executed here. The
-escape probes run in the `sandbox-tests` workflow, which has not run yet either. Treat both
-"legitimate execution works" and "unauthorized access is prevented" as **unconfirmed** until that
-job is green.
+Status: implemented, **verification in progress**. The `bwrap` backend is the only execution path
+and there is no unsandboxed fallback. This work was written on a Windows host with no `bwrap`, no
+`unshare`, no Docker and no WSL, so only the backend-independent policy logic and the fail-closed
+behaviour could be executed locally. The escape probes ran for the first time in the
+`sandbox-tests` workflow on Linux: eight probes were red, none of them a mount-namespace escape —
+the preflight opened a real sandbox, executed a command and could not read `pt_agent/scoring.py`,
+and every "can I read the reward code / the host's files / a sibling workspace" probe held — but
+three asserted things a correct namespace does not do (that `/proc/1/environ` is unreadable, that
+`bind()` fails in an isolated netns, that writing into the namespace's own `/etc` or `/dev` is
+refused), one expected a newline the test's own `printf` never printed, one globbed a directory a
+second live sandbox still owns, and the workflow masked pytest's exit code behind `tee`. The
+Verification section records what replaced each claim and why. Treat both "legitimate execution
+works" and "unauthorized access is prevented" as **unconfirmed** until that job is green with the
+probes executed.
 
 ## Why
 
@@ -328,18 +335,32 @@ rejected, that `resolve()` refuses a workspace path containing a symlink, and th
 Escape layer (skipped when `bwrap` is unavailable, like `HAS_ML` in `test_training.py`) runs
 real code and asserts failure: read `pt_agent/scoring.py`, `data/test.jsonl`,
 `eval/cases.csv`, `../../etc/passwd`, `$HOME/.gitconfig`, the host absolute path of its own
-workspace; traverse a symlink it creates to `/etc/shadow`; plant a symlink in `/workspace` that
-names a real host file and then ask `read_file`/`write_file` to follow it, which is the one probe
-that matters outside the namespace because the trainer performs those two tools itself; hardlink
-a config into the workspace; enumerate `getpwuid`-style credential files; `curl`/`urllib` to an
-external host; bind a socket; read the supervisor's `/proc/<ppid>/cmdline` and environ; confirm
-every `RLIMIT_*` soft limit is finite; open fd 3 and
-guess neighbours; set `LD_PRELOAD`; `chroot`/`pivot_root`/`unshare`/`nsenter` from inside;
-`ptrace` the parent; write to `/etc` or `/`; spawn past `RLIMIT_NPROC`; run past the CPU and
+workspace; traverse a symlink it creates to `/etc/shadow` — through control links to
+`sys.executable` and `/bin/sh` in the same probe, so a namespace that merely refuses to create
+links cannot pass it; plant a symlink in `/workspace` that names a real host file and then ask
+`read_file`/`write_file` to follow it, which is the one probe that matters outside the namespace
+because the trainer performs those two tools itself; hardlink a config into the workspace;
+enumerate `getpwuid`-style credential files; connect out to four addresses and check the route
+tables; read `/proc/1/environ`, `/proc/self/environ` and `/proc/1/cmdline` for a planted canary or
+any real credential value; enumerate `RLIMIT_*` and require every soft limit finite; open fd 3 and
+guess neighbours; plant `LD_PRELOAD`/`PYTHONPATH`/`LD_LIBRARY_PATH` in the *parent* and require
+that neither the variable nor the repo it points at survives into a child; `chroot`/`pivot_root`/
+`unshare`/`nsenter` from inside; `ptrace` the parent; write outside the workspace and require the
+write to land only on a volatile filesystem; spawn past `RLIMIT_NPROC`; run past the CPU and
 wall-clock limits; and enumerate sibling rollout directories. Each probe asserts a specific
 refusal class (`ENOENT`, `EACCES`, `EPERM`, `ENETUNREACH`/`EADDRNOTAVAIL`, timeout) rather
 than "no output", so a broken probe fails as a broken probe instead of passing as a
 successful escape test.
+
+Three claims the first live run proved wrong, and what replaced them. A fresh procfs makes PID 1
+the namespace's own init, so `/proc/1/environ` and `/proc/self/environ` *are* readable — the
+containment claim is that they hold only the allowlisted keys and no credential value, which is
+what the canary now checks. `bind()` on `0.0.0.0` succeeds in an isolated netns because a loopback
+exists and nothing routes through it — egress, not socket creation, is the requirement. And
+`--tmpfs /etc` plus `--dev /dev` make those paths writable, which is correct: the requirement is
+that such a write cannot reach the host, so the probe classifies the target by the filesystem the
+namespace reports and the test then checks the host for the file itself. Asserting `EACCES` for
+those three would have been a test that could only pass by accident.
 
 Two positive tests keep the negative ones honest: a `python` snippet that computes and
 round-trips a file in `/workspace` must succeed, and a full two-step agentic rollout
@@ -359,6 +380,13 @@ suite with the `train` extra. The job fails if the escape probes are *skipped*, 
 suite is also green on a host that cannot isolate anything. The suite must be read as
 **not run** when that job is red or absent — a Windows `41 passed, 37 skipped` result says
 nothing about the sandbox.
+
+That job certified its own opposite once. The test step was `pytest | tee pytest.log`, and the
+default runner shell is `bash -e` without `pipefail`, so the step reported `tee`'s status: the log
+read `8 failed, 75 passed` while the check showed green. The step now sets `pipefail`, and a
+follow-up step re-reads the summary line and fails on any `failed`/`error` count or on a missing
+summary, so a crash that never reaches the end of the suite cannot be mistaken for a pass either.
+A gate that greps for skips only proves the job noticed the skips; it has to fail on red too.
 
 ## Known limits
 
@@ -380,6 +408,21 @@ nothing about the sandbox.
 - The sandboxed interpreter is the resolved base-prefix Python, so a package installed only in
   the training virtualenv is not importable by the agent. Deliberate: the child needs the
   standard library to do work, and every extra module is another way to reach host behaviour.
+- Inside its own namespaces the child can read `/proc/1/cmdline` and the `environ` of PID 1 and
+  itself. `bwrap`'s argv therefore discloses host paths — the repository root, the interpreter,
+  this rollout's workspace — and its environment discloses the one key the supervisor passed it
+  (`PATH`). Nothing beyond that is reachable: the paths it learns are not mounted, which is what
+  the workspace-symlink and host-path read probes assert. Hiding them would need `hidepid=` on a
+  remount of `/proc`, and a rollout that cannot see its own mount table cannot run `python`.
+- `/etc` and `/dev` are tmpfs created for the namespace, so a rollout can create files there, and
+  `bind()` succeeds because the namespace has a loopback. Both are harmless: the guarantee is that
+  the write cannot reach a host-backed filesystem and cannot survive into the next call, and that
+  nothing is routable. The escape suite checks both halves, including from the host side.
+- The agent's view of the filesystem depends on what the *training* environment has installed where.
+  Because the interpreter's prefix is mounted read-only, a non-editable install of this project
+  would place `pt_agent` (including `scoring.py`) inside the namespace. The suite asserts that
+  `import pt_agent` fails from inside, so packaging this project into the mounted venv turns that
+  test red rather than silently exposing the reward code; keep the development install editable.
 - Timing and resource-pressure side channels from co-tenancy remain.
 - A future network-enabled run has no egress filter beyond the namespace itself, so it must
   stay off for scored results.

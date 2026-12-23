@@ -53,14 +53,37 @@ jobs:
         run: python scripts/check_sandbox.py --config configs/experiment.yaml
 
       - name: Tests
-        run: python -m pytest -q -rs 2>&1 | tee pytest.log
+        # `bash -e` alone keeps the pipeline's status from tee, so a suite with failures still
+        # reports success here. pipefail makes the step answer for pytest instead.
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs 2>&1 | tee pytest.log
 
       - name: Fail when the escape probes were skipped
         # The suite is green on a host without bwrap too, which is exactly the result that must
         # not be read as verification.
+        shell: bash
+        if: always()
         run: |
+          if [ ! -s pytest.log ]; then
+            echo "::error::pytest wrote no log, so containment was never exercised."
+            exit 1
+          fi
           if grep -q "requires bubblewrap" pytest.log; then
             echo "::error::Escape and legitimate-execution probes were skipped; containment is unverified."
             exit 1
           fi
-          grep -E "(passed|failed|error)" pytest.log | tail -1
+          # In quiet mode the final line is the bare count ("8 failed, 75 passed ... in 34s"), so
+          # match that rather than a decorated summary, and fail if it is missing entirely.
+          summary=$(grep -E "^[0-9]+ (passed|failed|error)" pytest.log | tail -1)
+          echo "suite: ${summary:-<no summary line>}"
+          if [ -z "$summary" ]; then
+            echo "::error::pytest produced no summary line, so the suite did not finish."
+            exit 1
+          fi
+          case "$summary" in
+            *failed*|*error*)
+              echo "::error::Containment suite is red: $summary"
+              exit 1;;
+          esac
