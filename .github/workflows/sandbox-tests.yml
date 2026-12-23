@@ -27,63 +27,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+      - name: Provision the sandbox
+        # The same script an operator runs on their own machine, so the provisioning path is
+        # exercised here instead of duplicated: install bubblewrap, repair the kernel setting
+        # Ubuntu 24.04 applies to unprivileged user namespaces (only when the namespace probe
+        # actually fails), install the train and dev extras from the CPU torch index, build the
+        # pilot data, then open a real sandbox and assert the reward function is unreachable.
+        run: bash scripts/setup_sandbox.sh --install --python --preflight --cpu-torch --system-python --persist --yes
 
-      - name: Allow unprivileged user namespaces
-        # Ubuntu 24.04 confines CLONE_NEWUSER to AppArmor-approved profiles, so bwrap cannot
-        # create a namespace inside a runner until that is lifted for the job.
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Install the project
-        # torch comes from the CPU index; the default wheel pulls CUDA libraries this job never
-        # uses. The train extra is needed so tests/test_training.py runs against the agentic
-        # rollout path instead of being skipped.
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e ".[train,dev]"
-
-      - name: Build the pilot dataset
-        run: python scripts/prepare_data.py
-
-      - name: Preflight
-        # Exits non-zero unless a sandbox opened, ran a command, and could not read the reward
-        # function. Reports the host state first, so a failure says which of the three broke.
-        run: python scripts/check_sandbox.py --config configs/experiment.yaml
-
-      - name: Tests
-        # `bash -e` alone keeps the pipeline's status from tee, so a suite with failures still
-        # reports success here. pipefail makes the step answer for pytest instead.
-        shell: bash
-        run: |
-          set -o pipefail
-          python -m pytest -q -rs 2>&1 | tee pytest.log
-
-      - name: Fail when the escape probes were skipped
-        # The suite is green on a host without bwrap too, which is exactly the result that must
-        # not be read as verification.
-        shell: bash
-        if: always()
-        run: |
-          if [ ! -s pytest.log ]; then
-            echo "::error::pytest wrote no log, so containment was never exercised."
-            exit 1
-          fi
-          if grep -q "requires bubblewrap" pytest.log; then
-            echo "::error::Escape and legitimate-execution probes were skipped; containment is unverified."
-            exit 1
-          fi
-          # In quiet mode the final line is the bare count ("8 failed, 75 passed ... in 34s"), so
-          # match that rather than a decorated summary, and fail if it is missing entirely.
-          summary=$(grep -E "^[0-9]+ (passed|failed|error)" pytest.log | tail -1)
-          echo "suite: ${summary:-<no summary line>}"
-          if [ -z "$summary" ]; then
-            echo "::error::pytest produced no summary line, so the suite did not finish."
-            exit 1
-          fi
-          case "$summary" in
-            *failed*|*error*)
-              echo "::error::Containment suite is red: $summary"
-              exit 1;;
-          esac
+      - name: Run the suite and refuse a skipped one
+        # The same gate an operator runs locally, so the skip/red logic lives in one place instead
+        # of a second copy here that can drift. Inside, the suite runs under `pipefail`: without it a
+        # pipeline reports tee's status, which is how a CI job once certified a red containment suite
+        # as green. The step then fails when the escape probes were skipped, when pytest wrote no
+        # summary line (a crash before the end of the suite), or when that summary reports a failure
+        # or an error — the suite is also green on a host that cannot isolate anything, which is the
+        # result that must never be read as verification.
+        run: bash scripts/setup_sandbox.sh --verify --system-python --yes

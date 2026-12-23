@@ -280,6 +280,29 @@ and the re-rendered prefix must equal the ids already collected or the rollout i
 Alignment is checked where it is assumed; a template that inserted one extra token would
 otherwise shift the mask and credit the model for the wrong text.
 
+### Provisioning is a script, not a README step
+
+`scripts/setup_sandbox.sh` is the supported way to bring a Linux machine from bare to
+verified-sandbox in one command, and the CI job runs that same script rather than a copy of its
+steps, so a host that passes locally takes the same path in CI:
+
+```bash
+bash scripts/setup_sandbox.sh --install --python --preflight --verify
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--install` | Installs `bubblewrap` through whichever of `apt`/`dnf`/`yum`/`apk`/`pacman` exists, then probes the namespace with `bwrap --unshare-all --ro-bind / / /bin/true`. Only if that probe fails does it touch `kernel.unprivileged_userns_clone` or `kernel.apparmor_restrict_unprivileged_userns`, and only knobs that exist on that kernel; `--persist` also writes `/etc/sysctl.d/99-pt-agent-sandbox.conf`. |
+| `--python` | Creates `.venv` (`--system-python` skips that), installs torch (`--cpu-torch` uses the CPU index), the `train` and `dev` extras, and builds the pilot dataset. The project is installed **editable on purpose**: a copied install would place `pt_agent/scoring.py` inside the interpreter prefix the sandbox mounts read-only, i.e. inside the child's view of the reward function. |
+| `--preflight` | Runs `scripts/check_sandbox.py` — opens a real sandbox, executes in it, and asserts the reward code is unreachable. |
+| `--verify` | Runs the suite under `pipefail` and fails if `requires bubblewrap` appears in the output, if no summary line was written, or if that summary reports a failure or an error. |
+| `--enable` / `--demo` / `--run` | Sets `sandbox.enabled: true` in the config (keeping a `.bak`), writes `configs/sandbox-smoke.yaml` with a 2-step budget over 4 prompts, and optionally runs it. |
+
+The script is idempotent, `--dry-run` prints without acting, and `--yes` makes it non-interactive
+for the system-package and sysctl prompts. It exits on a non-Linux host with the reason, because
+there is no other backend: running the same command on Windows or macOS is supposed to fail rather
+than "succeed" while leaving every escape probe skipped.
+
 ## Configuration
 
 ```yaml
@@ -393,13 +416,17 @@ extra: an observation mask must zero those positions' log-probabilities while le
 assistant's own intact, and a mask whose length or values do not match the completion must raise.
 On a host without torch that half is unverified, which is why the CI job installs the extra.
 
-CI: `.github/workflows/sandbox-tests.yml` installs `bubblewrap`, clears the AppArmor
-restriction on unprivileged user namespaces that Ubuntu 24.04 runners apply, runs
-`scripts/check_sandbox.py` (which opens a real sandbox, executes a command in it and asserts
-the reward function is unreachable, exiting non-zero unless all three hold), then runs the full
-suite with the `train` extra. The job fails if the escape probes are *skipped*, because the
-suite is also green on a host that cannot isolate anything. The suite must be read as
-**not run** when that job is red or absent — a Windows `41 passed, 37 skipped` result says
+CI: `.github/workflows/sandbox-tests.yml` provisions the runner with
+`bash scripts/setup_sandbox.sh --install --python --preflight --cpu-torch --system-python --persist --yes`
+— the operator's own script, so the provisioning path is exercised rather than duplicated — which
+installs `bubblewrap`, clears the restriction on unprivileged user namespaces that Ubuntu 24.04
+runners apply only if the namespace probe actually fails, installs the `train` and `dev` extras,
+builds the pilot data, and runs `scripts/check_sandbox.py` (which opens a real sandbox, executes a
+command in it and asserts the reward function is unreachable, exiting non-zero unless all three
+hold). The job then runs the suite through the same script's `--verify` step
+(`bash scripts/setup_sandbox.sh --verify --system-python --yes`) and fails if the escape probes are
+*skipped*, because the suite is also green on a host that cannot isolate anything. The suite must be
+read as **not run** when that job is red or absent — a Windows `41 passed, 37 skipped` result says
 nothing about the sandbox.
 
 That job certified its own opposite once. The test step was `pytest | tee pytest.log`, and the
@@ -427,6 +454,12 @@ A gate that greps for skips only proves the job noticed the skips; it has to fai
   unprivileged Kubernetes) generally forbid `CLONE_NEWUSER` for every tenant, so `bwrap
   --unshare-all --ro-bind / / /bin/true` fails there by policy and this backend is unusable; a VM
   or dedicated instance is the supported target.
+- `scripts/setup_sandbox.sh` covers `apt`/`dnf`/`yum`/`apk`/`pacman` and needs root or `sudo` for
+  `--install`; on anything else, install bubblewrap by hand and point `sandbox.bwrap_path` at it —
+  the preflight and `--verify` steps work the same way and are the part that matters. The script's
+  own provisioning path (`--install`, `--python`, `--preflight`) is executed only on the Linux CI
+  runner, since that is the only Linux machine available here; `--enable` and `--demo` were verified
+  on the config files they touch.
 - `RLIMIT_AS` is an address-space ceiling, not a resident-memory one; a model that mmaps
   sparsely can approach it without a hard kill.
 - The resource limits are a runaway guard, not a containment boundary. bwrap makes the child
