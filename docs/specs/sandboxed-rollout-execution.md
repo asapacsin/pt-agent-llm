@@ -6,6 +6,13 @@ there is no unsandboxed fallback. This work was written on a Windows host with n
 `51391706324` (`sandbox-tests`, commit `74d7515`, ubuntu-24.04 with bubblewrap) ended with
 `82 passed, 61 subtests passed` and **no skips**, after a preflight that opened a real sandbox,
 ran a real command inside it, could not read `pt_agent/scoring.py`, and removed its workspace.
+Run `51398965606` (commit `5f0d1f8`) is the one that starts from a bare machine: it ran
+`scripts/setup_sandbox.sh --install --python --preflight` on a runner that had no `bwrap` at all,
+installed `bubblewrap 0.9.0-1ubuntu0.3` with apt, hit the expected
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` probe failure, cleared it by
+writing `kernel.apparmor_restrict_unprivileged_userns=0` plus `/etc/sysctl.d/99-pt-agent-sandbox.conf`,
+and finished with the same `82 passed, 61 subtests passed` and no skips. The provisioning script is
+therefore not a documented-but-untested path: the CI job runs it.
 The two earlier runs of that job are part of the record below rather than hidden: the first
 (`51384554429`) reported green while the suite was `8 failed, 75 passed`, because the test step
 piped into `tee` without `pipefail`; the second (`51390345164`) reported `2 failed` correctly.
@@ -456,10 +463,11 @@ A gate that greps for skips only proves the job noticed the skips; it has to fai
   or dedicated instance is the supported target.
 - `scripts/setup_sandbox.sh` covers `apt`/`dnf`/`yum`/`apk`/`pacman` and needs root or `sudo` for
   `--install`; on anything else, install bubblewrap by hand and point `sandbox.bwrap_path` at it —
-  the preflight and `--verify` steps work the same way and are the part that matters. The script's
-  own provisioning path (`--install`, `--python`, `--preflight`) is executed only on the Linux CI
-  runner, since that is the only Linux machine available here; `--enable` and `--demo` were verified
-  on the config files they touch.
+  the preflight and `--verify` steps work the same way and are the part that matters. Of those
+  managers only the **apt path on ubuntu-24.04 has been executed** (run `51398965606`); the others
+  are the same command shape written against tools that were not available here. `--enable` and
+  `--demo` were run against copies of the real config, including the idempotent second pass and the
+  `.bak` they leave behind.
 - `RLIMIT_AS` is an address-space ceiling, not a resident-memory one; a model that mmaps
   sparsely can approach it without a hard kill.
 - The resource limits are a runaway guard, not a containment boundary. bwrap makes the child
