@@ -414,10 +414,19 @@ A gate that greps for skips only proves the job noticed the skips; it has to fai
 - Linux only. A Windows backend (Windows Sandbox, or a Job Object with a restricted token) is not
   implemented; `enabled: true` on Windows raises. macOS has no equivalent of user-namespace
   isolation here either, so `sandbox_exec` is not offered as a fallback.
+- The isolation is bubblewrap's, not this repository's: the code locates the installed binary with
+  `shutil.which(sandbox.bwrap_path or "bwrap")` and passes it the mount and namespace flags, so
+  provisioning is `apt-get install bubblewrap` (or `dnf install bubblewrap`) and nothing here
+  implements `unshare`, `pivot_root` or the mount tree. `scripts/check_sandbox.py` reports the
+  resolved path under `bwrap_path` before a run starts.
 - Unprivileged user namespaces must be permitted: `kernel.unprivileged_userns_clone=1` on Debian
   kernels, and on Ubuntu 24.04 an AppArmor exception for bwrap
   (`kernel.apparmor_restrict_unprivileged_userns=0`). Where these are fixed off, the self-check
-  fails and the run stops.
+  fails and the run stops. A trainer running as root needs neither, because it already holds
+  `CAP_SYS_ADMIN` in the initial user namespace. Managed container platforms (Cloud Run, Fly,
+  unprivileged Kubernetes) generally forbid `CLONE_NEWUSER` for every tenant, so `bwrap
+  --unshare-all --ro-bind / / /bin/true` fails there by policy and this backend is unusable; a VM
+  or dedicated instance is the supported target.
 - `RLIMIT_AS` is an address-space ceiling, not a resident-memory one; a model that mmaps
   sparsely can approach it without a hard kill.
 - The resource limits are a runaway guard, not a containment boundary. bwrap makes the child

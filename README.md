@@ -85,11 +85,25 @@ Check the no-call rows as well as overall accuracy: GRPO never trains on no-call
 
 Setting `sandbox.enabled: true` makes GRPO rollouts agentic: the model can call `run_shell`, `run_python`, `write_file`, `read_file` and `list_files`, and every call runs inside a [bubblewrap](https://github.com/containers/bubblewrap) namespace with only its own workspace writable, no network and no view of the repository. The hidden cases, reference answers and reward function belong to a separate trusted process that the rollout cannot reach, and only a disclosure-filtered verdict comes back to the training loop. Prompt instructions enforce none of this; the mount namespace does.
 
-This needs Linux with `bubblewrap` installed and does not use Docker. On a host where `bwrap` is missing or cannot create a user namespace, `sandbox.enabled: true` stops at startup instead of falling back to unsandboxed execution, because a silent fallback would produce plausible-looking training results from an unprotected loop. Check a machine with:
+This needs Linux with `bubblewrap` installed and does not use Docker. On a host where `bwrap` is missing or cannot create a user namespace, `sandbox.enabled: true` stops at startup instead of falling back to unsandboxed execution, because a silent fallback would produce plausible-looking training results from an unprotected loop. Provision it with:
+
+```bash
+sudo apt-get install -y bubblewrap        # or: sudo dnf install bubblewrap
+
+# Ubuntu 24.04 confines unprivileged user namespaces to AppArmor-approved profiles.
+# Skip this when the trainer runs as root, which already holds CAP_SYS_ADMIN.
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+bwrap --unshare-all --ro-bind / / /bin/true && echo namespaces-ok
+```
+
+Then confirm the whole chain — namespace, mounts, no network, reward code unreachable, cleanup — with:
 
 ```bash
 python scripts/check_sandbox.py --config configs/experiment.yaml
 ```
+
+A managed container platform (Cloud Run, Fly, unprivileged Kubernetes, Lambda) usually forbids `CLONE_NEWUSER` outright, so `namespaces-ok` will not print there and the sandbox refuses to run; a plain VM or dedicated instance is what this needs.
 
 The escape probes in `tests/test_sandbox.py` run only where `bwrap` exists, so the `sandbox-tests` workflow is the job that verifies containment; elsewhere the suite is green having proved nothing about the sandbox. See [docs/specs/sandboxed-rollout-execution.md](docs/specs/sandboxed-rollout-execution.md).
 
