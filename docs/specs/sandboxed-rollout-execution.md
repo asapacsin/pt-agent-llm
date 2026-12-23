@@ -1,19 +1,20 @@
 # Sandboxed rollout execution
 
-Status: implemented, **verification in progress**. The `bwrap` backend is the only execution path
-and there is no unsandboxed fallback. This work was written on a Windows host with no `bwrap`, no
-`unshare`, no Docker and no WSL, so only the backend-independent policy logic and the fail-closed
-behaviour could be executed locally. The escape probes ran for the first time in the
-`sandbox-tests` workflow on Linux: eight probes were red, none of them a mount-namespace escape —
-the preflight opened a real sandbox, executed a command and could not read `pt_agent/scoring.py`,
-and every "can I read the reward code / the host's files / a sibling workspace" probe held — but
-three asserted things a correct namespace does not do (that `/proc/1/environ` is unreadable, that
-`bind()` fails in an isolated netns, that writing into the namespace's own `/etc` or `/dev` is
-refused), one expected a newline the test's own `printf` never printed, one globbed a directory a
-second live sandbox still owns, and the workflow masked pytest's exit code behind `tee`. The
-Verification section records what replaced each claim and why. Treat both "legitimate execution
-works" and "unauthorized access is prevented" as **unconfirmed** until that job is green with the
-probes executed.
+Status: **implemented and verified on Linux**. The `bwrap` backend is the only execution path and
+there is no unsandboxed fallback. This work was written on a Windows host with no `bwrap`, no
+`unshare`, no Docker and no WSL, so containment could only be demonstrated in CI: workflow run
+`51391706324` (`sandbox-tests`, commit `74d7515`, ubuntu-24.04 with bubblewrap) ended with
+`82 passed, 61 subtests passed` and **no skips**, after a preflight that opened a real sandbox,
+ran a real command inside it, could not read `pt_agent/scoring.py`, and removed its workspace.
+The two earlier runs of that job are part of the record below rather than hidden: the first
+(`51384554429`) reported green while the suite was `8 failed, 75 passed`, because the test step
+piped into `tee` without `pipefail`; the second (`51390345164`) reported `2 failed` correctly.
+Six of those eight were probes asserting things a correct namespace does not do and two were test
+bugs; the follow-up run then found a third test bug plus one real defect in the isolation layer —
+what a sandbox does after its workspace has been torn down. The Verification section records each.
+
+What remains unverified is not containment: no training run has been measured with
+`sandbox.enabled: true`, and the escape suite only exists for Linux (see Known limits).
 
 ## Why
 
@@ -370,6 +371,17 @@ exists and nothing routes through it — egress, not socket creation, is the req
 that such a write cannot reach the host, so the probe classifies the target by the filesystem the
 namespace reports and the test then checks the host for the file itself. Asserting `EACCES` for
 those three would have been a test that could only pass by accident.
+
+Two failures could not be explained by a wrong expectation. The `curl`/`wget` loop appended
+`|| echo curl-unavailable` to the command and then required a non-zero exit, so a *blocked* request
+ended with the `echo`'s status 0 and the assertion contradicted itself; it now separates tool
+presence from tool outcome and requires both a name lookup and a direct address to fail. And a
+test asked for `SandboxUnavailable` where `run()` raised plain `RuntimeError` — that was the bug,
+not the test: `ToolEnvironment` turns an ordinary `RuntimeError` into a `tool_error` observation,
+so a policy that kept emitting calls after cleanup would have been answered instead of ending the
+run, and `write_file` would have `mkdir -p`ed the torn-down workspace back into existence on the
+host. Both entry points now refuse with `SandboxUnavailable`, and the test asserts each of the five
+ways in plus that the directory stays gone.
 
 Two positive tests keep the negative ones honest: a `python` snippet that computes and
 round-trips a file in `/workspace` must succeed, and a full two-step agentic rollout
