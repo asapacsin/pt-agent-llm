@@ -303,7 +303,13 @@ bash scripts/setup_sandbox.sh --install --python --preflight --verify
 | `--python` | Creates `.venv` (`--system-python` skips that), installs torch (`--cpu-torch` uses the CPU index), the `train` and `dev` extras, and builds the pilot dataset. The project is installed **editable on purpose**: a copied install would place `pt_agent/scoring.py` inside the interpreter prefix the sandbox mounts read-only, i.e. inside the child's view of the reward function. |
 | `--preflight` | Runs `scripts/check_sandbox.py` — opens a real sandbox, executes in it, and asserts the reward code is unreachable. |
 | `--verify` | Runs the suite under `pipefail` and fails if `requires bubblewrap` appears in the output, if no summary line was written, or if that summary reports a failure or an error. |
-| `--enable` / `--demo` / `--run` | Sets `sandbox.enabled: true` in the config (keeping a `.bak`), writes `configs/sandbox-smoke.yaml` with a 2-step budget over 4 prompts, and optionally runs it. |
+| `--enable` / `--demo` / `--run` | Sets `sandbox.enabled: true` in the config (keeping a `.bak`), writes `configs/sandbox-smoke.yaml` with a 2-step budget over 4 prompts, and optionally runs it. `train_grpo` loads `training.sft_adapter` (default `outputs/sft`) through `PeftModel.from_pretrained`, so on a fresh clone `--run` stops and names that prerequisite instead of dying inside PEFT on a missing file. |
+
+Provisioning therefore does **not** mean a scored run is possible: after `--install --python
+--preflight --verify` the machine can execute a sandboxed rollout, but an actual GRPO run needs
+`outputs/sft` (one `train_sft.py` run, which downloads the configured model) and, for a number worth
+reporting, the independently authored datasets — the checked-in pilot is 30 scenarios and
+`prepare_data.py --require-full` will say so.
 
 The script is idempotent, `--dry-run` prints without acting, and `--yes` makes it non-interactive
 for the system-package and sysctl prompts. It exits on a non-Linux host with the reason, because
@@ -424,7 +430,7 @@ assistant's own intact, and a mask whose length or values do not match the compl
 On a host without torch that half is unverified, which is why the CI job installs the extra.
 
 CI: `.github/workflows/sandbox-tests.yml` provisions the runner with
-`bash scripts/setup_sandbox.sh --install --python --preflight --cpu-torch --system-python --persist --yes`
+`bash scripts/setup_sandbox.sh --install --python --preflight --demo --cpu-torch --system-python --persist --yes`
 — the operator's own script, so the provisioning path is exercised rather than duplicated — which
 installs `bubblewrap`, clears the restriction on unprivileged user namespaces that Ubuntu 24.04
 runners apply only if the namespace probe actually fails, installs the `train` and `dev` extras,
@@ -438,9 +444,11 @@ nothing about the sandbox.
 
 That job certified its own opposite once. The test step was `pytest | tee pytest.log`, and the
 default runner shell is `bash -e` without `pipefail`, so the step reported `tee`'s status: the log
-read `8 failed, 75 passed` while the check showed green. The step now sets `pipefail`, and a
-follow-up step re-reads the summary line and fails on any `failed`/`error` count or on a missing
-summary, so a crash that never reaches the end of the suite cannot be mistaken for a pass either.
+read `8 failed, 75 passed` while the check showed green. The gate now lives inside
+`setup_sandbox.sh --verify`, which runs the suite under `pipefail` and fails when the probes were
+skipped, when no summary line was written (a crash before the end of the suite), or when that summary
+reports a failure or an error; the workflow only calls it. One copy of that logic means the gate an
+operator runs locally is the gate CI trusts, which the two-step version could not promise.
 A gate that greps for skips only proves the job noticed the skips; it has to fail on red too.
 
 ## Known limits

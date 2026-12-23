@@ -33,7 +33,9 @@ jobs:
         # Ubuntu 24.04 applies to unprivileged user namespaces (only when the namespace probe
         # actually fails), install the train and dev extras from the CPU torch index, build the
         # pilot data, then open a real sandbox and assert the reward function is unreachable.
-        run: bash scripts/setup_sandbox.sh --install --python --preflight --cpu-torch --system-python --persist --yes
+        # --demo is included so the smoke-config generator and its "GRPO needs an SFT adapter
+        # first" check run on Linux too; without --run it writes a config and reports, and exits 0.
+        run: bash scripts/setup_sandbox.sh --install --python --preflight --demo --cpu-torch --system-python --persist --yes
 
       - name: Run the suite and refuse a skipped one
         # The same gate an operator runs locally, so the skip/red logic lives in one place instead

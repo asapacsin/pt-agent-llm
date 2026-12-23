@@ -266,6 +266,31 @@ print(f"wrote {dst}")
 PY
   log "agentic smoke run: $PY scripts/train_grpo.py --config configs/sandbox-smoke.yaml --output-name sandbox_smoke"
   log "(downloads the configured model unless cached; add --run to execute it here)"
+  # train_grpo loads `sft_adapter` (default outputs/sft) through PeftModel.from_pretrained, so a
+  # fresh clone has nothing to start from; say so instead of letting PEFT fail on a missing file.
+  local adapter
+  if (( DRY )); then
+    log "needs $REPO/outputs/sft/adapter_config.json first: $PY scripts/train_sft.py --config $CONFIG"
+  else
+    adapter="$("$PY" - "$SMOKE_CONFIG" <<'PY'
+import pathlib, sys
+import yaml
+
+path = pathlib.Path(sys.argv[1]).resolve()
+config = yaml.safe_load(path.read_text(encoding="utf-8"))
+adapter = config["training"].get("sft_adapter", "outputs/sft")
+start = pathlib.Path(adapter) if pathlib.Path(adapter).is_absolute() else path.parent.parent / adapter
+print(start / "adapter_config.json")
+PY
+)"
+    if [ -f "$adapter" ]; then
+      log "starting adapter present: $adapter"
+    else
+      log "GRPO starts from an SFT adapter and this repository has none yet: $adapter"
+      log "run it first (this downloads the configured model): $PY scripts/train_sft.py --config $CONFIG"
+      if (( RUN_DEMO )); then exit 1; fi
+    fi
+  fi
   if (( RUN_DEMO )) && (( ! DRY )); then
     ( cd "$REPO" && "$PY" scripts/train_grpo.py --config "$SMOKE_CONFIG" --output-name sandbox_smoke )
     log "the isolation record for that run is in outputs/sandbox_smoke/"
