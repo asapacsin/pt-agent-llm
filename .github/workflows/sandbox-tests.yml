@@ -1,0 +1,66 @@
+name: sandbox-tests
+
+# The isolation layer has no unsandboxed fallback, so the escape probes exist only on Linux
+# with bubblewrap. Without this job nothing in the repository proves containment: every other
+# runner skips them, and a green run that skipped them says nothing about the sandbox.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bwrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+
+      - name: Allow unprivileged user namespaces
+        # Ubuntu 24.04 confines CLONE_NEWUSER to AppArmor-approved profiles, so bwrap cannot
+        # create a namespace inside a runner until that is lifted for the job.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install the project
+        # torch comes from the CPU index; the default wheel pulls CUDA libraries this job never
+        # uses. The train extra is needed so tests/test_training.py runs against the agentic
+        # rollout path instead of being skipped.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e ".[train,dev]"
+
+      - name: Build the pilot dataset
+        run: python scripts/prepare_data.py
+
+      - name: Preflight
+        # Exits non-zero unless a sandbox opened, ran a command, and could not read the reward
+        # function. Reports the host state first, so a failure says which of the three broke.
+        run: python scripts/check_sandbox.py --config configs/experiment.yaml
+
+      - name: Tests
+        run: python -m pytest -q -rs 2>&1 | tee pytest.log
+
+      - name: Fail when the escape probes were skipped
+        # The suite is green on a host without bwrap too, which is exactly the result that must
+        # not be read as verification.
+        run: |
+          if grep -q "requires bubblewrap" pytest.log; then
+            echo "::error::Escape and legitimate-execution probes were skipped; containment is unverified."
+            exit 1
+          fi
+          grep -E "(passed|failed|error)" pytest.log | tail -1

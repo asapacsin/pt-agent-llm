@@ -29,7 +29,7 @@ The full experiment targets 1,600 valid searches and 400 controls for training, 
 
 ## Training branches
 
-All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. Its loss covers tokens up to and including the first EOS, averaged per completion. The simulator is local parsing and scoring code; it does not execute a hotel search.
+All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. Its loss covers tokens up to and including the first EOS, averaged per completion. The simulator is local parsing and scoring code; it does not execute a hotel search. Model-chosen tool commands execute only under the sandbox described in Sandboxed agent rollouts, which is off by default.
 
 ```bash
 python scripts/train_sft.py --config configs/experiment.yaml
@@ -80,6 +80,18 @@ python scripts/compare_results.py --config configs/experiment.yaml --split valid
 ```
 
 Check the no-call rows as well as overall accuracy: GRPO never trains on no-call requests, so it can start calling when it should not.
+
+### Sandboxed agent rollouts
+
+Setting `sandbox.enabled: true` makes GRPO rollouts agentic: the model can call `run_shell`, `run_python`, `write_file`, `read_file` and `list_files`, and every call runs inside a [bubblewrap](https://github.com/containers/bubblewrap) namespace with only its own workspace writable, no network and no view of the repository. The hidden cases, reference answers and reward function belong to a separate trusted process that the rollout cannot reach, and only a disclosure-filtered verdict comes back to the training loop. Prompt instructions enforce none of this; the mount namespace does.
+
+This needs Linux with `bubblewrap` installed and does not use Docker. On a host where `bwrap` is missing or cannot create a user namespace, `sandbox.enabled: true` stops at startup instead of falling back to unsandboxed execution, because a silent fallback would produce plausible-looking training results from an unprotected loop. Check a machine with:
+
+```bash
+python scripts/check_sandbox.py --config configs/experiment.yaml
+```
+
+The escape probes in `tests/test_sandbox.py` run only where `bwrap` exists, so the `sandbox-tests` workflow is the job that verifies containment; elsewhere the suite is green having proved nothing about the sandbox. See [docs/specs/sandboxed-rollout-execution.md](docs/specs/sandboxed-rollout-execution.md).
 
 ### Keeping comparisons fair
 

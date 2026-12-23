@@ -103,6 +103,23 @@ class TrainingTests(unittest.TestCase):
             expected = logits.log_softmax(-1).gather(-1, torch.tensor(completion).unsqueeze(-1)).squeeze(-1)
             torch.testing.assert_close(row[:len(completion)], expected, atol=1e-5, rtol=0)
 
+    def test_a_trainable_mask_keeps_tool_output_out_of_the_gradient(self):
+        # An agentic completion contains observation tokens the policy never produced. Masking
+        # them is what stops the model being credited for the sandbox's output, so the mask must
+        # actually reach the loss rather than be carried alongside it.
+        torch, model = self.torch, self.load()
+        completions = [[6, 7, 8, EOS], [9, 10, EOS]]
+        masks = [[1, 0, 0, 1], [1, 1, 1]]
+        logps, mask = train.completion_logprobs(model, PROMPT, completions, PAD, masks)
+        self.assertEqual([2, 3], mask.sum(-1).int().tolist())
+        self.assertEqual(0.0, logps[0][1:3].abs().sum().item())
+        self.assertGreater(train.completion_logprobs(model, PROMPT, completions, PAD)[0][0][1:3].abs().sum().item(), 0)
+        train.grpo_loss(logps, mask, torch.tensor([1.0, -1.0])).backward()
+        self.assertTrue(self.grads(model))
+        for attempt in ([[1, 0], [1, 1, 1]], [[1, 2, 0, 1], [1, 1, 1]], [[1, 0, 0, 1]]):
+            with self.subTest(mask=attempt), self.assertRaises(ValueError):
+                train.completion_logprobs(model, PROMPT, completions, PAD, attempt)
+
     def test_grpo_loss_averages_tokens_then_completions(self):
         torch = self.torch
         logps = torch.tensor([[-1.0, -3.0], [-4.0, 0.0]])
@@ -131,11 +148,12 @@ class TrainingTests(unittest.TestCase):
     def test_grpo_never_trains_past_eos(self):
         scored, original = [], train.completion_logprobs
 
-        def spy(model, prompt, completions, pad_id):
+        def spy(model, prompt, completions, pad_id, masks=None):
             if self.torch.is_grad_enabled():  # Skip the frozen-reference pass.
                 self.assertTrue(model.training, "checkpointing only runs in training mode")
                 scored.extend(completions)
-            return original(model, prompt, completions, pad_id)
+                self.assertIsNone(masks, "a single-turn rollout has no trainable mask to pass")
+            return original(model, prompt, completions, pad_id, masks)
 
         outcomes = iter([True, False] * 24)  # Every group is mixed, so none is skipped.
         with mock.patch.object(train, "completion_logprobs", spy), \
@@ -280,9 +298,11 @@ class TrainingTests(unittest.TestCase):
             self.run_method("sft", "refuse", resume=True, learning_rate=0.5)
         self.run_method("sft", "refuse", resume=True, logging_steps=3)  # Output settings may change.
         data = self.root / "data/train.jsonl"
-        original = data.read_text()
-        self.addCleanup(data.write_text, original)
-        data.write_text("".join(original.splitlines(keepends=True)[:-1]))
+        # Explicit utf-8: the fixtures hold Portuguese and zh-TW text, and a cp950 or cp1252
+        # locale on Windows would fail to read them back.
+        original = data.read_text(encoding="utf-8")
+        self.addCleanup(lambda: data.write_text(original, encoding="utf-8"))
+        data.write_text("".join(original.splitlines(keepends=True)[:-1]), encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "changed since it was saved: dataset$"):
             self.run_method("sft", "refuse", resume=True)
 

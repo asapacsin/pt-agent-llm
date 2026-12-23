@@ -4,17 +4,29 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .agent_env import ToolEnvironment
 from .config import rooted
-from .data import read_jsonl
+from .data import TOOL, TOOL_NAME, read_jsonl
 from .model import disable_dropout, encode_prompt, encode_target, load_model, require_ml, seed_everything
+from .rewardd import RewardBroker
+from .sandbox import Sandbox, sweep_stale
 from .scoring import graded_reward, parse_generated, score_prediction
 from .trainer import Trainer
 
 REFERENCE = "sft_reference"
+AGENT_TOOLS = [
+    {"type": "function", "function": {"name": "run_shell", "description": "Run a bash script in this rollout's isolated workspace.", "parameters": {"type": "object", "properties": {"script": {"type": "string", "description": "Bash script text."}}, "required": ["script"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "run_python", "description": "Run Python source in this rollout's isolated workspace.", "parameters": {"type": "object", "properties": {"source": {"type": "string", "description": "Python source text."}}, "required": ["source"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "write_file", "description": "Write a text file inside the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "read_file", "description": "Read a text file from the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "list_files", "description": "List files in the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": [], "additionalProperties": False}}},
+]
+AGENT_TOOL_NAMES = {tool["function"]["name"] for tool in AGENT_TOOLS}
 
 
 def _device(model):
@@ -30,17 +42,20 @@ def trim_completion(ids: list[int], eos_id: int) -> list[int]:
     return ids[:ids.index(eos_id) + 1] if eos_id in ids else list(ids)
 
 
-def sequence_logprobs(model, pairs: list[tuple[list[int], list[int]]], pad_id: int):
+def sequence_logprobs(model, pairs: list[tuple[list[int], list[int]]], pad_id: int, masks: list[list[int]] | None = None):
     """Score (prompt, completion) pairs in a single right-padded forward.
 
     Returns per-token log-probabilities and a 0/1 mask, both shaped
     (pairs, tokens after the shortest prompt). Prompt and padding positions are
-    zero in both.
+    zero in both. `masks` overrides which completion tokens are counted, which is
+    how an agentic rollout keeps tool observations out of the policy gradient.
     """
     torch, *_ = require_ml()
     device = _device(model)
     if not pairs or not all(prompt for prompt, _ in pairs) or not any(completion for _, completion in pairs):
         raise ValueError("Scoring needs nonempty prompts and at least one completion token")
+    if masks is not None and len(masks) != len(pairs):
+        raise ValueError("masks must have one entry per pair")
     start = min(len(prompt) for prompt, _ in pairs)
     width = max(len(prompt) + len(completion) for prompt, completion in pairs)
     input_ids = torch.full((len(pairs), width), int(pad_id), dtype=torch.long, device=device)
@@ -51,6 +66,11 @@ def sequence_logprobs(model, pairs: list[tuple[list[int], list[int]]], pad_id: i
         input_ids[index, :len(sequence)] = torch.tensor(sequence, dtype=torch.long, device=device)
         attention_mask[index, :len(sequence)] = 1
         mask[index, len(prompt):len(sequence)] = 1
+        if masks is not None:
+            keep = masks[index]
+            if len(keep) != len(completion) or any(value not in (0, 1) for value in keep):
+                raise ValueError(f"mask {index} must hold one 0/1 flag per completion token")
+            mask[index, len(prompt):len(sequence)] = torch.tensor(keep, dtype=mask.dtype, device=device)
     # The last prompt token predicts the first completion token.
     logits = model(input_ids=input_ids, attention_mask=attention_mask, logits_to_keep=width - start + 1).logits[:, :-1, :]
     mask = mask[:, start:]
@@ -58,9 +78,9 @@ def sequence_logprobs(model, pairs: list[tuple[list[int], list[int]]], pad_id: i
     return logps * mask, mask
 
 
-def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int]], pad_id: int):
+def completion_logprobs(model, prompt_ids: list[int], completions: list[list[int]], pad_id: int, masks: list[list[int]] | None = None):
     """Score several completions of one prompt; see `sequence_logprobs`."""
-    return sequence_logprobs(model, [(prompt_ids, completion) for completion in completions], pad_id)
+    return sequence_logprobs(model, [(prompt_ids, completion) for completion in completions], pad_id, masks)
 
 
 def grpo_loss(logps, mask, advantages, *, old=None, clip_epsilon: float = 0.2, reference=None, kl_beta: float = 0.0):
@@ -230,56 +250,222 @@ def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = Fal
     max_new = int(cfg["max_new_tokens"])
     temperature = float(cfg.get("grpo_temperature", 0.8))
     eos_id, pad_id = tokenizer.eos_token_id, tokenizer.pad_token_id
+    # With sandbox.enabled the reward comes from the trusted daemon and every tool call runs
+    # in a namespace; without it this loop is the original single-turn strict/graded path.
+    agentic = bool((config.get("sandbox") or {}).get("enabled"))
+    sandbox_cfg = config.get("sandbox") or {}
+    broker = None
+    isolation = None
+    if agentic:
+        if sandbox_cfg.get("network"):
+            # A rollout that can reach the network can exfiltrate and can be scored only against
+            # a different threat model, so this must be visible in the run record, not buried in YAML.
+            print("Warning: sandbox.network is enabled; rollouts can reach the network and their "
+                  "results are not comparable with sandboxed runs that cannot.", file=sys.stderr, flush=True)
+        sweep_stale(trainer.output)
+        broker = RewardBroker.spawn(config, cases=[data_file],
+                                   disclosure=str(sandbox_cfg.get("reward_disclosure", "reward_only")))
     trainer.start(model, tokenizer, _optimizer(model, config), policy=policy, examples=len(rows))
     window: list[dict[str, Any]] = []  # Groups sampled from the current policy, awaiting an update.
-    for (index,) in trainer.batches():
-        row = rows[index]
-        prompt = list(encode_prompt(tokenizer, row))
-        prompt_tensor = _ids(torch, prompt, _device(model))
-        model.eval()
-        with torch.no_grad():
-            generated = model.generate(input_ids=prompt_tensor, do_sample=True, temperature=temperature, num_return_sequences=samples, max_new_tokens=max_new, pad_token_id=pad_id, eos_token_id=eos_id)
-        completions = [trim_completion(generated[n, len(prompt):].tolist(), eos_id) for n in range(samples)]
-        if any(len(prompt) + len(completion) > int(cfg["max_length"]) for completion in completions):
-            raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or length")
-        decoded = [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
-        parsed = [parse_generated(text) for text in decoded]
-        passed = [bool(score_prediction(prediction, row)["pass"]) for prediction in parsed]
-        rewards = [graded_reward(prediction, row) for prediction in parsed] if reward_mode == "graded" else [float(ok) for ok in passed]
-        mean = sum(rewards) / samples
-        scale = math.sqrt(sum((reward - mean) ** 2 for reward in rewards) / samples)
-        outcome = "all_correct" if all(passed) else "mixed" if any(passed) else "all_wrong"
-        trainer.add(**{f"group:{row['language']}:{outcome}": 1}, rollouts=samples, reward=sum(rewards), passed=sum(passed), tokens=sum(map(len, completions)), truncated=sum(eos_id not in completion for completion in completions))
-        if scale < 1e-8:
-            trainer.add(skipped=1)
-        else:
-            advantages = torch.tensor([(reward - mean) / (scale + 1e-4) for reward in rewards], device=_device(model))
+    try:
+        for (index,) in trainer.batches():
+            row = rows[index]
+            prompt = list(encode_prompt(tokenizer, row))
+            model.eval()
+            if agentic:
+                completions, decoded, tmask, stats = _agent_rollout(
+                    model, tokenizer, row, prompt, samples, max_new, temperature, eos_id, pad_id, config, trainer.output)
+                tool_log = stats["tools"]
+                isolation = isolation or stats["isolation"]
+            else:
+                completions, decoded = _single_turn_rollout(
+                    model, tokenizer, prompt, samples, max_new, temperature, eos_id, pad_id)
+                tmask, tool_log, stats = None, [], {"calls": 0, "refusals": 0, "truncated": sum(eos_id not in completion for completion in completions)}
+            if any(len(prompt) + len(completion) > int(cfg["max_length"]) for completion in completions):
+                raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or tool steps")
+            parsed = [parse_generated(text) for text in decoded]
+            if broker is None:
+                passed = [bool(score_prediction(prediction, row)["pass"]) for prediction in parsed]
+                rewards = [graded_reward(prediction, row) for prediction in parsed] if reward_mode == "graded" else [float(ok) for ok in passed]
+            else:
+                verdicts = [broker.score(row["id"], prediction) for prediction in parsed]
+                if any(not verdict.get("ok") for verdict in verdicts):
+                    raise RuntimeError(f"{row['id']}: the reward daemon refused a verdict: {[v.get('error') for v in verdicts]}")
+                passed = [bool(verdict["pass"]) for verdict in verdicts]
+                rewards = [float(verdict["reward"]) for verdict in verdicts]
+            mean = sum(rewards) / samples
+            scale = math.sqrt(sum((reward - mean) ** 2 for reward in rewards) / samples)
+            outcome = "all_correct" if all(passed) else "mixed" if any(passed) else "all_wrong"
+            trainable_tokens = sum(sum(mask) for mask in tmask) if tmask else sum(map(len, completions))
+            counts = {"tool_calls": stats["calls"], "refusals": stats["refusals"]} if agentic else {}
+            trainer.add(**{f"group:{row['language']}:{outcome}": 1}, rollouts=samples, reward=sum(rewards), passed=sum(passed), tokens=trainable_tokens, truncated=stats["truncated"], **counts)
+            if scale < 1e-8:
+                trainer.add(skipped=1)
+            else:
+                advantages = torch.tensor([(reward - mean) / (scale + 1e-4) for reward in rewards], device=_device(model))
+                model.train()
+                with _reference_policy(model, policy):
+                    reference, _ = completion_logprobs(model, prompt, completions, pad_id, tmask)
+                window.append({"prompt": prompt, "completions": completions, "advantages": advantages,
+                             "reference": reference, "tmask": tmask})
+            if not trainer.due(len(window)):
+                continue
+            rollout = {"id": row["id"], "language": row["language"], "completions": [
+                {"text": text, "parsed": prediction, "passed": ok, "reward": reward} for text, prediction, ok, reward in zip(decoded, parsed, passed, rewards)]}
+            if tool_log:
+                rollout["tools"] = tool_log
             model.train()
-            with _reference_policy(model, policy):
-                reference, _ = completion_logprobs(model, prompt, completions, pad_id)
-            window.append({"prompt": prompt, "completions": completions, "advantages": advantages, "reference": reference})
-        if not trainer.due(len(window)):
-            continue
-        rollout = {"id": row["id"], "language": row["language"], "completions": [
-            {"text": text, "parsed": prediction, "passed": ok, "reward": reward} for text, prediction, ok, reward in zip(decoded, parsed, passed, rewards)]}
-        model.train()
-        for update in range(update_epochs):
-            for group in window:
-                logps, mask = completion_logprobs(model, group["prompt"], group["completions"], pad_id)
-                current = logps.detach()
-                if update_epochs > 1:
-                    # Nothing has been updated since sampling, so the first pass gives the old policy.
-                    old = group.setdefault("old", current)
-                    if update:
-                        clipped = ((current - old).exp() - 1).abs() > clip_epsilon
-                        trainer.add(clipped=float((clipped * mask).sum()), reused_tokens=float(mask.sum()))
-                loss = grpo_loss(logps, mask, group["advantages"], old=group.get("old"), clip_epsilon=clip_epsilon, reference=group["reference"], kl_beta=kl_beta)
-                trainer.backward(loss)
-                trainer.add(loss=float(loss.detach()), loss_count=1, kl=float((token_kl(current, group["reference"]) * mask).sum()), kl_tokens=float(mask.sum()))
-            trainer.step(rollout=rollout, boundary=update == update_epochs - 1)
-            if trainer.reached_max_steps():
-                break
-        window = []
+            for update in range(update_epochs):
+                for group in window:
+                    logps, mask = completion_logprobs(model, group["prompt"], group["completions"], pad_id, group.get("tmask"))
+                    current = logps.detach()
+                    if update_epochs > 1:
+                        # Nothing has been updated since sampling, so the first pass gives the old policy.
+                        old = group.setdefault("old", current)
+                        if update:
+                            clipped = ((current - old).exp() - 1).abs() > clip_epsilon
+                            trainer.add(clipped=float((clipped * mask).sum()), reused_tokens=float(mask.sum()))
+                    loss = grpo_loss(logps, mask, group["advantages"], old=group.get("old"), clip_epsilon=clip_epsilon, reference=group["reference"], kl_beta=kl_beta)
+                    trainer.backward(loss)
+                    trainer.add(loss=float(loss.detach()), loss_count=1, kl=float((token_kl(current, group["reference"]) * mask).sum()), kl_tokens=float(mask.sum()))
+                trainer.step(rollout=rollout, boundary=update == update_epochs - 1)
+                if trainer.reached_max_steps():
+                    break
+            window = []
+    finally:
+        # The daemon is the only process that can read the expected answers, so it must not
+        # outlive the run that started it, including when the loop raises.
+        if broker is not None:
+            broker.close()
     totals = trainer.totals
     groups = totals["rollouts"] // samples
-    return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples})
+    return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples, "tool_calls": totals.get("tool_calls", 0), "tool_refusals": totals.get("refusals", 0),
+                           **({"isolation": isolation} if isolation else {})})
+
+
+def _single_turn_rollout(model, tokenizer, prompt: list[int], samples: int, max_new: int,
+                        temperature: float, eos_id: int, pad_id: int):
+    """The original path: one batched generation per prompt, no tools, no observation."""
+    torch, *_ = require_ml()
+    with torch.no_grad():
+        generated = model.generate(input_ids=_ids(torch, list(prompt), _device(model)), do_sample=True,
+                                  temperature=temperature, num_return_sequences=samples,
+                                  max_new_tokens=max_new, pad_token_id=pad_id, eos_token_id=eos_id)
+    completions = [trim_completion(generated[n, len(prompt):].tolist(), eos_id) for n in range(samples)]
+    return completions, [tokenizer.decode(ids, skip_special_tokens=False) for ids in completions]
+
+
+def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int, max_new: int,
+                  temperature: float, eos_id: int, pad_id: int, config: dict, run_dir: Path):
+    """Multi-turn rollout where every tool call runs inside its own sandbox.
+
+    Returns (completions, decoded, trainable_masks, stats). A completion is the whole
+    continuation the model conditions on, template glue and observation tokens included, so
+    the sequence scored in the gradient pass is a real conversation. `trainable_masks` is 1 on
+    assistant tokens and 0 elsewhere, which is what keeps tool output out of the policy
+    gradient while still feeding it back as context.
+    """
+    sandbox_cfg = config.get("sandbox") or {}
+    limit = int(sandbox_cfg.get("max_tool_steps", 4))
+    max_chars = int(sandbox_cfg.get("max_observation_chars", 4000))
+    base = prompt_messages(row)
+    completions: list[list[int]] = []
+    decoded: list[str] = []
+    masks: list[list[int]] = []
+    tools_used: list[dict[str, Any]] = []
+    isolation: dict[str, Any] | None = None
+    calls = refusals = truncated = 0
+    for _ in range(samples):
+        history = list(base)
+        ids = _render(tokenizer, history, base, prompt)
+        tail = [0] * (len(ids) - len(prompt))
+        entry = {"turns": 0, "tools": []}
+        raw: list[int] = []
+        with Sandbox.open(config, run_dir=run_dir) as sandbox:
+            env = ToolEnvironment(sandbox, max_observation_chars=max_chars)
+            for step in range(limit + 1):
+                raw = _generate(model, tokenizer, ids, max_new, temperature, pad_id, eos_id)
+                if not raw:
+                    break
+                output = trim_completion(raw, eos_id)
+                text = tokenizer.decode(output, skip_special_tokens=False)
+                entry["turns"] += 1
+                ids += output
+                tail += [1] * len(output)
+                history = history + [{"role": "assistant", "content": text}]
+                call = _first_call(text)
+                # search_hotel is the answer, not a tool to run: the episode ends there and the
+                # call is scored by the daemon against the hidden case.
+                if call is None or call["name"] == TOOL_NAME or step == limit:
+                    break
+                observation = env.call(call["name"], call["arguments"])
+                calls += env.calls
+                refusals += env.refusals
+                env.calls = env.refusals = 0
+                entry["tools"].append({"tool": observation["tool"], "ok": observation["ok"],
+                                      "reason": observation.get("reason", "ok"), "output": observation["output"][:500]})
+                rendered = env.render(observation)[:max_chars]
+                history = history + [{"role": "user", "content": rendered}]
+                closed = _render(tokenizer, history, base, prompt, generation_prompt=False)
+                if closed[:len(ids)] != ids:
+                    raise ValueError(
+                        "chat template did not reproduce the rollout prefix, so trainable spans "
+                        "cannot be aligned; refusing to train on a possibly mislabelled sequence")
+                tail += [0] * (len(closed) - len(ids))
+                ids = closed
+                opener = _render(tokenizer, history, base, prompt)
+                tail += [0] * (len(opener) - len(closed))
+                ids = opener
+        if not ids:
+            raise ValueError(f"{row['id']}: agentic rollout produced no tokens")
+        if isolation is None:
+            isolation = sandbox.describe()  # Same policy for every sample; recorded once for the run.
+        completions.append(ids[len(prompt):])
+        masks.append(tail)
+        decoded.append(tokenizer.decode(ids[len(prompt):], skip_special_tokens=False))
+        if raw and eos_id not in raw:
+            truncated += 1
+        tools_used.append(entry)
+    return completions, decoded, masks, {"calls": calls, "refusals": refusals, "truncated": truncated,
+                                         "tools": tools_used, "isolation": isolation}
+
+
+def prompt_messages(row: dict) -> list[dict[str, str]]:
+    from .data import system_prompt
+    return [{"role": "system", "content": system_prompt(row["reference_date"])}, {"role": "user", "content": row["user"]}]
+
+
+def _render(tokenizer, history: list[dict[str, str]], base: list[dict[str, str]], prompt: list[int],
+           *, generation_prompt: bool = True) -> list[int]:
+    """Re-encode the conversation so tool turns carry real template glue, not invented glue.
+
+    The first prompt comes from `encode_prompt`, which already fixed the tool list and the
+    generation opener; the opening render is checked against it so the tool set cannot drift
+    mid-rollout.
+    """
+    ids = [int(token) for token in tokenizer.apply_chat_template(
+        history, tools=[TOOL, *AGENT_TOOLS], tokenize=True, add_generation_prompt=generation_prompt)]
+    if generation_prompt and len(history) == len(base) and ids[:len(prompt)] != list(prompt):
+        raise ValueError("chat template re-render disagrees with the rollout prompt")
+    return ids
+
+
+def _generate(model, tokenizer, ids: list[int], max_new: int, temperature: float, pad_id: int, eos_id: int) -> list[int]:
+    torch, *_ = require_ml()
+    with torch.no_grad():
+        generated = model.generate(input_ids=_ids(torch, list(ids), _device(model)), do_sample=True,
+                                  temperature=temperature, max_new_tokens=max_new,
+                                  pad_token_id=pad_id, eos_token_id=eos_id)
+    return generated[0, len(ids):].tolist()
+
+
+def _first_call(text: str) -> dict[str, Any] | None:
+    """The single call in a turn, if it is one the rollout knows about."""
+    calls = parse_generated(text).get("calls") or []
+    if len(calls) != 1 or not isinstance(calls[0], dict):
+        return None
+    name = calls[0].get("name")
+    if name != TOOL_NAME and name not in AGENT_TOOL_NAMES:
+        return None
+    arguments = calls[0].get("arguments")
+    return {"name": name, "arguments": arguments if isinstance(arguments, dict) else {}}

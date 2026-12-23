@@ -93,6 +93,7 @@ class Trainer:
         # Every value here must match for a resumed run to continue the same experiment.
         # load_model separately checks the model revision recorded with the checkpoint.
         weights = [Path(adapter) / name for name in ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")] if adapter else []
+        sandbox_cfg = config.get("sandbox") or {}
         self.fingerprint = {
             "method": method,
             "dataset": _sha256(Path(data_file)),
@@ -100,6 +101,10 @@ class Trainer:
             "starting adapter": {path.name: _sha256(path) for path in weights if path.exists()},
             **{f"model.{key}": value for key, value in config["model"].items() if key != "revision"},
             **{f"training.{key}": value for key, value in cfg.items() if key not in OUTPUT_ONLY},
+            # An armed sandbox is part of the experiment: resuming with a wider mount set or
+            # the network reopened is not the same run. Disabled settings change no behaviour,
+            # so leaving them out keeps checkpoints taken before this section existed resumable.
+            **({f"sandbox.{key}": value for key, value in sandbox_cfg.items()} if sandbox_cfg.get("enabled") else {}),
         }
         self.epoch = self.position = self.steps = self.pending = 0
         self.order: list[int] | None = None
