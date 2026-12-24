@@ -2,7 +2,7 @@
 
 Script-driven experiments for first-attempt hotel availability tool calls in European Portuguese, with English and Traditional Chinese comparison cases. The supported read-only tool is `search_hotel(city, check_in, check_out, guests)`. The current project is an experiment harness, not evidence that a model already reaches 95%.
 
-[Business case and literature review](docs/business-case.md) covers the bookings needed to break even, the evidence for a pilot and the criteria for launch.
+The [business case](docs/business-case.md) compares manual search entry with staff-reviewed drafts. Download the [offline trial and cost calculator](docs/desk-trial.html) and open it in a browser to try a Portuguese message.
 
 ## Environment
 

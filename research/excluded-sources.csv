@@ -53,3 +53,12 @@ amalia,https://huggingface.co/jgalego/amalia-desenrasca-9b/raw/main/README.md,sc
 2026.emnlp-industry.111,EAGER: Enrich-and-Align Generative Query Recommendation from Clicked Items in E-commerce Search,abstract,Query recommendation from prior clicks
 2026.emnlp-industry.199,Awakening Dormant Users: Modeling Intent Evolution via LLM-based Functional Role Reasoning for Generative Recommendation,abstract,Reactivation recommendations
 2026.findings-acl.766,AutoPKG: An Automated Framework for Dynamic E-commerce Product-Attribute Knowledge Graph Construction,abstract,Product knowledge graph construction
+2024.emnlp-industry.45,TelBench: A Benchmark for Evaluating Telco-Specific Large Language Models,abstract,Telecommunications evaluation benchmark outside staff handling-time scope
+2024.emnlp-industry.60,Probing the Depths of Language Models’ Contact-Center Knowledge for Quality Assurance,abstract,Contact-center quality audits outside staff handling-time scope
+2025.acl-industry.72,Hard Negative Mining for Domain-Specific Retrieval in Enterprise Systems,abstract,Retrieval precision outside staff handling-time scope
+2025.emnlp-main.300,Dial-In LLM: Human-Aligned LLM-in-the-loop Intent Clustering for Customer Service Dialogues,abstract,Dialogue clustering cost outside staff handling-time scope
+2025.emnlp-industry.21,A Reasoner for Real-World Event Detection: Scaling Reinforcement Learning via Adaptive Perplexity-Aware Sampling Strategy,abstract,Event detection outside staff handling-time scope
+2025.emnlp-industry.72,LLM-Based Dialogue Labeling for Multiturn Adaptive RAG,abstract,Offline query labeling outside staff handling-time scope
+2025.emnlp-industry.74,REIC: RAG-Enhanced Intent Classification at Scale,abstract,Classification performance outside staff handling-time scope
+2025.naacl-srw.43,Streamlining LLMs: Adaptive Knowledge Distillation for Tailored Language Models,abstract,Distillation performance outside staff handling-time scope
+2026.findings-acl.1141,FOCUS: A Fine-Grained Customer-Oriented Sentiment Dialogue Summarization Dataset for Chinese Customer Service,abstract,Sentiment summarization benchmark outside staff handling-time scope

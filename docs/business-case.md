@@ -1,49 +1,57 @@
-# Is a hotel search assistant worth funding?
+# Should we pay for a hotel search assistant?
 
-**A pilot is worth funding if we have a credible way to recover 48 bookings a month.** At 20,000 eligible search sessions, that means turning roughly one more visitor in 417 into a paying guest. If the booking rate rises from 3.0% to 3.3%, the business gains **$800 a month** after running costs and **$4,600 in the first year** after paying for the pilot.
+**Try the existing form helper with reservations staff before spending on model training.** The opportunity is in the inbox. When guests send requests by email or chat, staff read the message and copy the city, arrival date, departure date and party size into a search form. A draft lets staff check those four details and handle exceptions. Where guests already fill out the form themselves, this step is already done.
 
-These are illustrative figures in USD. The project has yet to measure customer traffic, conversion lift or operating costs. The studies below make a case for testing the idea. None establishes a booking lift for this product.
+[Download the offline trial and cost calculator](desk-trial.html) and open it in a browser. Choose **Nights** to see a stay cross New Year, or **Correction** to see the handoff. The trial runs locally and previews a search. Staff still use their usual system for live availability and reservations.
 
-## What we could recover
+## What worked
 
-A guest asks for Porto for two, then changes checkout from May 14 to May 15. An assistant that keeps the original date can show a room that is unavailable for the full stay. Getting the correction right saves the guest a second search. If the dates are unclear, the assistant should ask before searching. The guest still chooses the hotel and confirms the booking. [Example requests](../eval/cases.csv)
+A guest writes *“Hotéis em Lisboa para duas pessoas por duas noites a partir de 31 de dezembro de 2027?”* The helper fills in **Lisboa · 31 Dec 2027 → 2 Jan 2028 · 2 guests**. The employee checks the dates and party size. They can edit every field.
 
-**Start with a count of recoverable losses.** Suppose 5% of 20,000 monthly searches have a wrong or missing detail and 20% of those customers leave. That gives us 200 abandoned searches to investigate. We would need 48 of those 200 customers, or **24%**, to complete an additional booking to meet the one-year target. If fewer than 48 bookings a month are realistically recoverable, stop before paying for model training.
+I ran the form on all 30 European Portuguese examples in the repository. The browser received just the guest text. The project scorer checked each proposed search against the expected answer.
 
-## What the owner earns at different booking rates
+| Requests | Result | Work left for staff |
+|---|---|---|
+| 20 valid searches | 10 exact drafts, 10 left blank | Verify 40 prefilled values across 10 drafts. Enter the other 10 searches manually. |
+| 10 requests that should trigger no search | 0 unwanted drafts | Clarify missing details or handle the request directly. |
 
-The example assumes 600 completed bookings today (3.0% of 20,000 eligible sessions), $30 per extra booking after cancellations and variable costs, $1,000 per month for added hosting, monitoring and support, and a one-time $5,000 pilot. Each 0.1 percentage point of lift buys 20 bookings worth $600 per month. The model gives no credit for support savings.
+The helper uses simple date and language rules. It handled all four calendar-boundary cases and deferred all four relative-date requests and all four corrections. These examples were visible during development. The exercise establishes that a usable draft can be generated locally. Staff time saved, performance on new messages and Qwen accuracy on this task still need measurement. [Case results](../research/desk-results.csv) · [Original messages](../eval/cases.csv) · [Scoring rules](../eval/README.md)
 
-| Booking rate after launch | Extra bookings/month | Monthly gain after running costs | First 12 months after pilot cost |
-|---:|---:|---:|---:|
-| 3.00% | 0 | −$1,000 | −$17,000 |
-| 3.10% | 20 | −$400 | −$9,800 |
-| 3.17% | 34 | +$20 | −$4,760 |
-| **3.24%** | **48** | **+$440** | **+$280** |
-| 3.30% | 60 | +$800 | +$4,600 |
-| 3.50% | 100 | +$2,000 | +$19,000 |
+## What the owner can afford
 
-**Operating break-even takes 34 extra bookings per month.** To recover the pilot in 12 months, divide monthly costs plus one-twelfth of the pilot by contribution per booking, then round up. At 3.30% the pilot pays back in 6.25 months after launch. These scenarios assume 12 full months at the stated volume and rate. With only 10,000 eligible sessions, the same 48 bookings would require a 3.48% booking rate.
+**Assume zero new bookings.** Every 10 seconds saved across 1,000 enquiries frees 2 hours 47 minutes. At $25 per hour, that is worth at most **$69.44** in avoided payroll or contractor charges. If the roster stays fixed, the immediate benefit is time to clear the queue. Count cash savings only when the business can actually reduce paid work.
 
-## What the literature changes about the investment
+The earlier example assumed two minutes of staff time per enquiry, $25 per hour, $5,000 setup, $1,000 monthly upkeep and zero usage fees. Those illustrative prices put the first-year bill at **$17,000**, equivalent to 680 paid hours. Use the calculator to replace them with actual quotes and payroll costs.
 
-| Evidence | Decision for this pilot |
-|---|---|
-| In Taobao customer-service tests, ChatMap researchers reported better customer satisfaction. A second team reported fewer transfers to human agents in online service tests. Neither abstract establishes hotel revenue. [Jiang et al.](https://aclanthology.org/2025.findings-acl.617/) · [Gao et al.](https://aclanthology.org/2026.acl-long.439/) | Count corrections and support contacts per eligible session. Price any savings from our own records. |
-| In the DiaTool-DPO team’s results, accuracy on filling in details rose from 63.9% to 91.7%, while the score for making the call rose from 84.3% to 85.7%. The gains depend on the task. [Jung et al., performance table](https://github.com/kakao/diatool-dpo#performance) | Find out whether guests struggle with missing details or with incorrect searches. Test each separately. |
-| In When2Call, one model improved at declining irrelevant actions from 41.1% to 77.4%, while its score for producing valid structured calls fell from 57.9% to 54.0%. [Ross et al., MNM 4B results](https://github.com/NVIDIA/When2Call#results) | A cautious assistant can also lose valid searches. Measure both unnecessary searches and missed opportunities. |
-| MASSIVE-Agents found wide differences across 52 languages. PriceBench found that the model itself influenced which hotels it chose on 3,600 tasks. [MASSIVE-Agents](https://aclanthology.org/2025.findings-emnlp.1099/) · [PriceBench](https://aclanthology.org/2026.emnlp-industry.57/) | Test European Portuguese independently. Keep property selection and payment with the customer. |
+| Monthly staff-handled enquiries | Cost of manual work per year | Average seconds to save per enquiry to cover year one |
+|---:|---:|---:|
+| 1,000 | $10,000 | 204 seconds. The whole task takes only 120. |
+| 5,000 | $50,000 | 40.8 seconds |
+| 10,000 | $100,000 | 20.4 seconds |
 
-## How to decide whether to launch
+The table assumes every saved hour reduces paid work. If only half can be removed, double the time thresholds. At 1,000 enquiries **keep the human process at this price**. Even eliminating the entire task would leave a $7,000 gap.
 
-1. **Check the economics first.** Replace the assumptions with eligible traffic, contribution per completed stay, observed search errors and a quote for integration and operations. Use the existing flow as the comparison. Treat the $5,000 as a proposed spending ceiling.
-2. **Test search quality offline.** The repository has 30 pilot scenarios. Its proposed standard requires 388 correct first searches out of 400 independent Portuguese requests for a one-sided 95% lower confidence bound of at least 95%. Review another 100 cases where the assistant should hold off. Start with the base model and pay for extra training only if it improves validation results enough to justify the cost. [Evaluation plan](../eval/README.md)
-3. **Measure incremental bookings.** A live trial requires a connection to the hotel search service and booking analytics. Randomly assign eligible visitors to the current flow or the assistant. Use the same booking window and cancellation rules for both. Track contribution per eligible session, wrong searches and support contacts. Expand only when the lower confidence bound on incremental contribution covers the agreed cost target and service quality holds.
+At 10,000 enquiries, **how many drafts actually help** matters. If one in three saves time and the others cost exactly the same as before, each successful draft must save 61.2 seconds to average 20.4 seconds across the queue. That is a demanding target for four fields. Use the measured mix of real enquiries when setting a budget. The small development set supplies no estimate of that mix.
 
-With 10,000 independent sessions per group, 300 bookings versus 330 would give an estimated lift of 0.30 percentage points with an approximate 95% interval of **−0.18 to +0.78 points**. One month like that leaves the decision open. Set the sample size and spending limit before launch, accounting for repeat visitors. If the budget cannot resolve the decision, stop at the offline test.
+## Why test a model at all?
 
----
+A guest may write “tomorrow for three nights” or correct a date halfway through a message. Staff handle those cases in this demo. A model could take on some of that work. Berkeley reports **95.50%** for the configured Qwen3-4B-Instruct-2507 model on a 400-question benchmark where each question supplies one function. That makes a trial technically plausible. The benchmark measures general function calls. Portuguese date corrections and the decision to ask a guest for missing information need their own tests. [Benchmark results](https://github.com/ShishirPatil/gorilla/blob/gh-pages/data_non_live.csv) · [Questions](https://github.com/ShishirPatil/gorilla/blob/main/berkeley-function-call-leaderboard/bfcl_eval/data/BFCL_v4_simple_python.json)
 
-**Review scope.** Targeted review of English-language ACL Anthology records from 2024–2026 and author-reported benchmark tables. We screened for online customer service, hotel choices, multilingual search and errors in deciding when to act. The service, language and hotel findings come from abstracts. The two training comparisons use authors’ tables with incomplete denominator information. Benchmark percentages describe different tasks and do not enter the financial model. Direct evidence of booking lift for this Portuguese search flow remains unavailable in the reviewed sources.
+Two deployed support systems illustrate how much the scope of work matters. Wu and colleagues reported **3% shorter handling time** after moving from bulk summaries to incremental notes. Borovkov and colleagues reported **39% shorter handling time** while automating **45% of sessions** in a broader enterprise workflow. These figures come from the authors’ abstracts, which omit trial counts and duration. The workflows differ from hotel intake. Neither percentage enters the calculator. [Wu et al.](https://aclanthology.org/2025.emnlp-industry.140/) · [Borovkov et al.](https://aclanthology.org/2026.acl-industry.141/)
+
+## A decision the reservations manager can make
+
+1. **Time the work.** Start with a consecutive sample of recent, de-identified Portuguese messages, including incomplete and changed requests. Have two employees independently handle each message, one manually and one with a draft. Randomly alternate the roles across messages. Compare against the fastest existing workflow, including any form shortcuts. Include copying, verification, corrections, follow-up and all handoffs in both times.
+2. **Check quality.** Have another reviewer check the final fields and whether a search was appropriate, without seeing the method. Track wrong searches, missed searches and rework. Compare average seconds across the full sample. Include the cases the helper passed back to staff.
+3. **Set the spending ceiling.** Multiply monthly volume by average seconds saved, divide by 3,600, then multiply by the avoidable share and hourly cost. This is the maximum monthly spend before setup. Deduct one-twelfth of setup for first-year payback. If final errors rise or savings fall short, keep the current workflow.
+4. **Require the model to earn its extra cost.** Compare the base model with the better of manual entry and the rules helper on new messages. Evaluate the extra time it saves against its additional hosting, integration and review costs. The repository already supports scoring the base model before training. Paid fine-tuning makes sense only if recurring errors leave enough room for additional savings. [Evaluation plan](../eval/README.md)
+
+### Evidence and limits
+
+The review screened English-language ACL Anthology abstracts from 2024–2026, author tables and the Berkeley leaderboard. The controlled comparisons below inform what to measure. The financial model uses no published lift or inferred extra bookings.
+
+- Taobao service tests reported better customer satisfaction, and a separate team reported fewer human transfers. Count repeat contacts and escalations locally. [Jiang et al.](https://aclanthology.org/2025.findings-acl.617/) · [Gao et al.](https://aclanthology.org/2026.acl-long.439/)
+- DiaTool-DPO showed a larger improvement on filling in details than on making a call. When2Call showed that better rejection of irrelevant actions could coincide with fewer correct structured calls. Measure both. [Jung et al.](https://github.com/kakao/diatool-dpo#performance) · [Ross et al.](https://github.com/NVIDIA/When2Call#results)
+- MASSIVE-Agents found wide differences across languages. PriceBench found that model choice affected which property an agent selected. Keep language results separate and leave the hotel choice to the guest. [MASSIVE-Agents](https://aclanthology.org/2025.findings-emnlp.1099/) · [PriceBench](https://aclanthology.org/2026.emnlp-industry.57/)
 
 [Study details](../research/evidence-matrix.csv) · [Search log](../research/search-log.csv) · [Screening decisions](../research/excluded-sources.csv) · [References](../research/references.bib)

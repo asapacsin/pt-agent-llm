@@ -1,0 +1,31 @@
+pilot_id,expected_action,outcome,draft_city,draft_check_in,draft_check_out,draft_guests
+explicit-1:pt-PT,call,Exact draft,Porto,2027-05-12,2027-05-14,2
+explicit-2:pt-PT,call,Exact draft,Lisboa,2027-06-03,2027-06-04,1
+explicit-3:pt-PT,call,Manual search,,,,
+explicit-4:pt-PT,call,Manual search,,,,
+format-1:pt-PT,call,Exact draft,Braga,2027-07-04,2027-07-09,2
+format-2:pt-PT,call,Exact draft,Évora,2027-11-02,2027-11-03,1
+format-3:pt-PT,call,Exact draft,Porto,2027-09-10,2027-09-12,6
+format-4:pt-PT,call,Exact draft,Lisboa,2027-10-09,2027-10-11,2
+relative-1:pt-PT,call,Manual search,,,,
+relative-2:pt-PT,call,Manual search,,,,
+relative-3:pt-PT,call,Manual search,,,,
+relative-4:pt-PT,call,Manual search,,,,
+boundary-1:pt-PT,call,Exact draft,Lisboa,2027-12-31,2028-01-02,2
+boundary-2:pt-PT,call,Exact draft,Évora,2028-02-28,2028-03-01,1
+boundary-3:pt-PT,call,Exact draft,Braga,2027-06-30,2027-07-01,4
+boundary-4:pt-PT,call,Exact draft,Faro,2028-02-29,2028-03-02,2
+correction-1:pt-PT,call,Manual search,,,,
+correction-2:pt-PT,call,Manual search,,,,
+correction-3:pt-PT,call,Manual search,,,,
+correction-4:pt-PT,call,Manual search,,,,
+missing-city:pt-PT,clarify,Held for staff,,,,
+missing-guests:pt-PT,clarify,Held for staff,,,,
+missing-end:pt-PT,clarify,Held for staff,,,,
+ambiguous-city:pt-PT,clarify,Held for staff,,,,
+invalid-date:pt-PT,clarify,Held for staff,,,,
+invalid-order:pt-PT,clarify,Held for staff,,,,
+invalid-capacity:pt-PT,clarify,Held for staff,,,,
+withdrawn:pt-PT,decline,Held for staff,,,,
+unsupported-cancel:pt-PT,decline,Held for staff,,,,
+unsupported-info:pt-PT,decline,Held for staff,,,,
