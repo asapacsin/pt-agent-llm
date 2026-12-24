@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hotel inbox economics — the pain point that works</title>
+<style>
+  :root{
+    --ink:#131a20;--soft:#5c6b78;--line:#dce4ea;--bg:#f5f7f9;--card:#fff;
+    --good:#0c6b45;--goodbg:#e5f5ed;--bad:#a32020;--badbg:#fdeaea;
+    --warn:#8a5a00;--warnbg:#fff4de;--accent:#0b4f8a;--accentbg:#e8f1fa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:1060px;margin:0 auto;padding:26px 18px 60px}
+  h1{font-size:clamp(1.4rem,3.4vw,2rem);margin:0 0 6px;letter-spacing:-.02em}
+  h2{font-size:.95rem;margin:26px 0 10px;text-transform:uppercase;letter-spacing:.09em;color:var(--soft)}
+  .lede{color:var(--soft);max-width:76ch;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:12px}
+  .grid{display:grid;gap:12px}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(255px,1fr))}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+  .presets{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+  .presets button{font:inherit;font-size:.85rem;padding:8px 13px;border-radius:999px;border:1px solid var(--line);
+    background:#fff;cursor:pointer;color:var(--ink)}
+  .presets button:hover{border-color:var(--accent);color:var(--accent)}
+  .presets button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  .field{margin-bottom:11px}
+  label{display:block;font-size:.74rem;font-weight:700;letter-spacing:.03em;color:var(--soft);margin-bottom:4px}
+  input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;
+    font-variant-numeric:tabular-nums;background:#fff}
+  input[type=number]:focus{outline:2px solid var(--accentbg);border-color:var(--accent)}
+  .out{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+  .out>div{background:#fbfcfd;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .out span{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);margin-bottom:3px}
+  .out b{font-size:1.18rem;font-variant-numeric:tabular-nums;letter-spacing:-.01em;display:block}
+  .out i{font-style:normal;font-size:.73rem;color:var(--soft);display:block;margin-top:2px}
+  .verdict{margin-top:14px;padding:14px 16px;border-radius:10px}
+  .verdict.go{background:var(--goodbg);color:var(--good)}
+  .verdict.mid{background:var(--warnbg);color:var(--warn)}
+  .verdict.stop{background:var(--badbg);color:var(--bad)}
+  .verdict b{display:block;font-size:1.06rem;margin-bottom:3px}
+  .quote{border-left:3px solid var(--accent);padding:2px 0 2px 14px;margin:12px 0 0;color:var(--soft);font-style:italic}
+  table{width:100%;border-collapse:collapse;font-size:.9rem}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);background:#fbfcfd}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  .scroll{overflow-x:auto}
+  .no{color:var(--bad);font-weight:700}
+  .yes{color:var(--good);font-weight:700}
+  code{background:#eef2f5;border-radius:4px;padding:1px 5px;font-size:.85em;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .note{font-size:.8rem;color:var(--soft);margin:10px 0 0}
+  .foot{font-size:.8rem;color:var(--soft);border-top:1px solid var(--line);margin-top:30px;padding-top:13px}
+  @media print{body{background:#fff}.wrap{padding:0;max-width:none}.presets{display:none}.card{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>Hotel inbox economics</h1>
+  <p class="lede">Three pain points were tested. Two are dead. This page prices the one that survives,
+  and shows why the payroll saving this repository measures is a rounding error beside it.</p>
+
+  <h2>Rejected before you spend a euro</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th style="width:26%">Pain point</th><th>Evidence</th><th style="width:14%">Verdict</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Typing the four fields is slow</strong></td><td>309 enquiries/mo &times; 50% hit &times; 70 s = 3.01 h/mo. At &euro;9.06/h and a 40% avoidable share that is <strong>&euro;10.91 a month</strong>. No price above &euro;11 is justified.</td><td class="no">&#10007; dead</td></tr>
+        <tr><td><strong>Slow replies lose bookings</strong></td><td>Altek, 9,239 enquiries: replies within 15 minutes booked <strong>37%</strong>; replies in 15&ndash;60 minutes booked <strong>46%</strong>. The fastest band converted <em>worse</em>.</td><td class="no">&#10007; dead</td></tr>
+        <tr><td><strong>Slow replies hurt OTA ranking</strong></td><td>Booking.com's own published ranking factors are conversion, ADR, cancellations, page score and review score. No response-time or communication metric appears.</td><td class="no">&#10007; unprovable</td></tr>
+        <tr><td><strong>Incomplete replies</strong></td><td>All four basics present: <strong>58%</strong> booked. None present: <strong>4%</strong>. Only about <strong>1 reply in 8</strong> has all four.</td><td class="yes">&#10003; works</td></tr>
+        <tr><td><strong>Abandoned follow-up</strong></td><td><strong>34%</strong> went quiet after an offer; <strong>2%</strong> of those were followed up. The study: &ldquo;almost no hotel has tried.&rdquo;</td><td class="yes">&#10003; works</td></tr>
+      </tbody>
+    </table>
+    <p class="note">The study reports <strong>relationships, not cause and effect</strong>, the vendor sells hotel software, and email-only visibility makes every rate a floor.
+    That is why the belief factor below defaults to 20% rather than 100%, and why the deal is sold on a break-even rather than a promised lift.</p>
+  </div>
+
+  <div class="presets" id="presets">
+    <button type="button" data-p="base" aria-pressed="true">Base case</button>
+    <button type="button" data-p="harsh">Harsh</button>
+    <button type="button" data-p="brutal">Brutal</button>
+    <button type="button" data-p="desk">Desk / CRO</button>
+  </div>
+
+  <h2>Your numbers</h2>
+  <div class="card">
+    <div class="grid g3">
+      <div class="field"><label for="vol">Enquiries handled by staff / month</label><input id="vol" type="number" value="309" min="0" step="10"></div>
+      <div class="field"><label for="conv">Current enquiry &rarr; booking conversion %</label><input id="conv" type="number" value="26" min="0" max="100" step="0.5"></div>
+      <div class="field"><label for="contrib">Contribution per booking, EUR</label><input id="contrib" type="number" value="189.7" min="0" step="1"></div>
+      <div class="field"><label for="cnow">Replies with all four basics now %</label><input id="cnow" type="number" value="12.5" min="0" max="100" step="0.5"></div>
+      <div class="field"><label for="ctarget">Target % with all four basics</label><input id="ctarget" type="number" value="25" min="0" max="100" step="0.5"></div>
+      <div class="field"><label for="crate">Booking rate when complete % (study: 58)</label><input id="crate" type="number" value="58" min="0" max="100" step="1"></div>
+      <div class="field"><label for="belief">Belief the effect is causal %</label><input id="belief" type="number" value="20" min="0" max="100" step="5"></div>
+      <div class="field"><label for="quiet">Go quiet after an offer % (study: 34)</label><input id="quiet" type="number" value="34" min="0" max="100" step="1"></div>
+      <div class="field"><label for="followed">Of those, currently followed up % (study: 2)</label><input id="followed" type="number" value="2" min="0" max="100" step="1"></div>
+      <div class="field"><label for="recovery">Recovery rate you believe %</label><input id="recovery" type="number" value="3" min="0" max="100" step="0.25"></div>
+      <div class="field"><label for="price">Our monthly price, EUR</label><input id="price" type="number" value="149" min="0" step="10"></div>
+      <div class="field"><label for="setup">One-off setup, EUR</label><input id="setup" type="number" value="400" min="0" step="50"></div>
+      <div class="field"><label for="hit">Extractor hit rate % (measured: 50)</label><input id="hit" type="number" value="50" min="0" max="100" step="1"></div>
+      <div class="field"><label for="save">Seconds saved per exact draft</label><input id="save" type="number" value="70" min="0" step="5"></div>
+      <div class="field"><label for="avoid">Avoidable share of freed time %</label><input id="avoid" type="number" value="40" min="0" max="100" step="5"></div>
+      <div class="field"><label for="rate">Loaded hourly cost, EUR</label><input id="rate" type="number" value="9.06" min="0" step="0.01"></div>
+      <div class="field"><label for="otmo">Overtime saving already banked, EUR/mo</label><input id="otmo" type="number" value="0" min="0" step="10"></div>
+    </div>
+  </div>
+
+  <h2>What the deal is worth</h2>
+  <div class="card">
+    <div class="out">
+      <div><span>Payroll lever</span><b id="o-pay">&mdash;</b><i>the rejected pain point</i></div>
+      <div><span>Implied incomplete rate</span><b id="o-implied">&mdash;</b><i>solved from your conversion</i></div>
+      <div><span>Conversion gain</span><b id="o-dconv">&mdash;</b><i>points, before belief</i></div>
+      <div><span>Completeness lever</span><b id="o-cval">&mdash;</b><i>EUR/mo after belief</i></div>
+      <div><span>Unworked pool</span><b id="o-pool">&mdash;</b><i>offers gone quiet</i></div>
+      <div><span>Follow-up lever</span><b id="o-fval">&mdash;</b><i>EUR/mo</i></div>
+      <div><span>Total value</span><b id="o-total">&mdash;</b><i>EUR/mo</i></div>
+      <div><span>Net / month</span><b id="o-net">&mdash;</b><i>after our price</i></div>
+      <div><span>Year one</span><b id="o-yr">&mdash;</b><i>after setup</i></div>
+      <div><span>Break-even recovery</span><b id="o-berec">&mdash;</b><i>follow-up alone pays the fee</i></div>
+    </div>
+    <div class="verdict" id="o-verdict"><b>&mdash;</b></div>
+    <p class="quote" id="o-voice"></p>
+  </div>
+
+  <h2>The three scenarios, computed</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>Scenario</th><th class="n">Payroll</th><th class="n">Completeness</th><th class="n">Follow-up</th><th class="n">Total/mo</th><th class="n">Net/mo</th><th class="n">Year one</th></tr></thead>
+      <tbody>
+        <tr><td>Base &middot; 20% belief, 3% recovery</td><td class="n">€11</td><td class="n">€536</td><td class="n">€586</td><td class="n">€1,133</td><td class="n">€984</td><td class="n yes">+€11,405</td></tr>
+        <tr><td>Harsh &middot; 5% belief, 1% recovery</td><td class="n">€11</td><td class="n">€134</td><td class="n">€195</td><td class="n">€340</td><td class="n">€191</td><td class="n yes">+€1,894</td></tr>
+        <tr><td>Brutal &middot; 0% belief, 0.5% recovery</td><td class="n">€11</td><td class="n">€0</td><td class="n">€98</td><td class="n">€109</td><td class="n">−€40</td><td class="n no">−€885</td></tr>
+      </tbody>
+    </table>
+    <p class="note">All three at 309 enquiries/month, &euro;189.7 contribution, &euro;149/mo, &euro;400 setup. The deal fails only if the completeness finding is worth nothing <em>and</em> follow-up recovers under half a percent.</p>
+  </div>
+
+  <p class="foot">Evidence: Altek AI, <em>Inside the Hotel Inbox 2026</em> &mdash; 2 million emails, 48 hotels, 9,239 enquiries, Dec 2024&ndash;Sep 2026.
+  Companion document <code>docs/business-plan.md</code>. Payroll-only desk model: <code>docs/hotel-deal-simulator.html</code>.
+  Repository measurements: <code>research/desk-results.csv</code>. Note for the Desk/CRO preset: the study covered individual room enquiries by email, which is what a central desk handles, but applying it at that volume implies the flat desk price is far below value &mdash; price desks per 1,000 enquiries instead.</p>
+
+</div>
+<script>
+(function(){
+  var ids=["vol","conv","contrib","cnow","ctarget","crate","belief","quiet","followed","recovery","price","setup","hit","save","avoid","rate","otmo"];
+  var el={};ids.forEach(function(k){el[k]=document.getElementById(k);});
+  var o={};["pay","implied","dconv","cval","pool","fval","total","net","yr","berec"].forEach(function(k){o[k]=document.getElementById("o-"+k);});
+  var verdict=document.getElementById("o-verdict"),voiceEl=document.getElementById("o-voice");
+  var presets={
+    base:{vol:309,conv:26,contrib:189.7,cnow:12.5,ctarget:25,crate:58,belief:20,quiet:34,followed:2,recovery:3,price:149,setup:400,hit:50,save:70,avoid:40,rate:9.06,otmo:0},
+    harsh:{vol:309,conv:26,contrib:189.7,cnow:12.5,ctarget:25,crate:58,belief:5,quiet:34,followed:2,recovery:1,price:149,setup:400,hit:50,save:70,avoid:40,rate:9.06,otmo:0},
+    brutal:{vol:309,conv:26,contrib:189.7,cnow:12.5,ctarget:25,crate:58,belief:0,quiet:34,followed:2,recovery:0.5,price:149,setup:400,hit:50,save:70,avoid:40,rate:9.06,otmo:0},
+    desk:{vol:6200,conv:24,contrib:172.4,cnow:12.5,ctarget:25,crate:58,belief:5,quiet:34,followed:2,recovery:1,price:249,setup:2000,hit:50,save:70,avoid:45,rate:9.06,otmo:136}
+  };
+  function eur(v){var s=v<0?"\u2212":"";v=Math.abs(v);
+    return s+"\u20ac"+v.toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:0});}
+  function num(v,d){return v.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});}
+  function calc(){
+    var g=function(k){return Math.max(0,+el[k].value||0);};
+    var vol=g("vol"),conv=g("conv"),contrib=g("contrib"),
+      cnow=Math.min(100,g("cnow"))/100,ctarget=Math.min(100,g("ctarget"))/100,
+      crate=Math.min(100,g("crate")),belief=Math.min(100,g("belief"))/100,
+      quiet=Math.min(100,g("quiet"))/100,followed=Math.min(100,g("followed"))/100,
+      recovery=Math.min(100,g("recovery"))/100,price=g("price"),setup=g("setup"),
+      hit=Math.min(100,g("hit"))/100,save=g("save"),avoid=Math.min(100,g("avoid"))/100,
+      rate=g("rate"),otmo=g("otmo");
+    var pay=vol*hit*save/3600*avoid*rate+otmo;
+    var denom=1-cnow;
+    var implied=denom>0?(conv-cnow*crate)/denom:0;
+    if(implied<0)implied=0;
+    var dconv=Math.max(0,ctarget-cnow)*(crate-implied);
+    var grossBk=vol*dconv/100;
+    var cval=grossBk*contrib*belief;
+    var pool=vol*quiet*(1-followed);
+    var fBk=pool*recovery;
+    var fval=fBk*contrib;
+    var total=pay+cval+fval;
+    var net=total-price;
+    var yr=net*12-setup;
+    var berec=(pool>0&&contrib>0)?(price/contrib)/pool*100:Infinity;
+    o.pay.textContent=eur(pay);
+    o.implied.textContent=num(implied,2)+"%";
+    o.dconv.textContent="+"+num(dconv,2)+"pp";
+    o.cval.textContent=eur(cval);
+    o.pool.textContent=num(pool,1);
+    o.fval.textContent=eur(fval);
+    o.total.textContent=eur(total);
+    o.net.textContent=eur(net);
+    o.yr.textContent=eur(yr);
+    o.berec.textContent=isFinite(berec)?num(berec,3)+"%":"n/a";
+    var cls,head,body,voice;
+    if(yr>=0){cls="go";head="Worth it. Year one is positive at these assumptions.";
+      body="Payroll contributes "+eur(pay)+"/mo, completeness "+eur(cval)+"/mo after a "+num(belief*100,0)+"% belief factor, follow-up "+eur(fval)+"/mo. Net "+eur(net)+"/mo, year one "+eur(yr)+".";
+      voice="Owner: the payroll number is eleven euros and I would have thrown you out for it. The 103 offers I never chased are the deal.";}
+    else if(isFinite(berec)&&berec<=2){cls="mid";head="Close it with the guarantee, not with the arithmetic.";
+      body="Year one is "+eur(yr)+", but follow-up alone pays the fee at a "+num(berec,3)+"% recovery rate on "+num(pool,0)+" unworked offers a month \u2014 a pool the industry follows up on 2% of the time. Ninety days, randomised arms, or the quarter is free.";
+      voice="Owner: under one percent of the people I am already dropping. Ninety days against a control arm that gets nothing, or I stop paying.";}
+    else{cls="stop";head="Do not sell this at this price.";
+      body="Year one is "+eur(yr)+" and the follow-up break-even needs "+(isFinite(berec)?num(berec,2)+"%":"an impossible")+" recovery. Either the price falls toward "+eur(total)+"/mo or the pool is smaller than assumed.";
+      voice="Owner: you have not found anything I would pay for yet. Come back with my own unworked-offer count.";}
+    verdict.className="verdict "+cls;
+    verdict.innerHTML="<b>"+head+"</b>"+body;
+    voiceEl.textContent="\u2014 "+voice;
+  }
+  function apply(name){
+    var p=presets[name];if(!p)return;
+    ids.forEach(function(k){if(p[k]!==undefined)el[k].value=p[k];});
+    var b=document.querySelectorAll("#presets button");
+    for(var i=0;i<b.length;i++){b[i].setAttribute("aria-pressed",String(b[i].getAttribute("data-p")===name));}
+    calc();
+  }
+  var btns=document.querySelectorAll("#presets button");
+  for(var i=0;i<btns.length;i++){btns[i].addEventListener("click",function(){apply(this.getAttribute("data-p"));});}
+  ids.forEach(function(k){el[k].addEventListener("input",function(){
+    var b=document.querySelectorAll("#presets button");
+    for(var j=0;j<b.length;j++){b[j].setAttribute("aria-pressed","false");}
+    calc();});});
+  calc();
+})();
+</script>
+</body>
+</html>

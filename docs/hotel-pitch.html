@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[SUPERSEDED — do not send] Inbox Draft Assistant — Buyer One-Pager</title>
+<style>
+  :root{
+    --ink:#141a1f; --soft:#5b6b78; --line:#dce4ea; --bg:#f6f8fa; --card:#fff;
+    --good:#0d6b45; --goodbg:#e6f5ee; --bad:#a32020; --badbg:#fdeaea;
+    --accent:#0b4f8a; --accentbg:#e8f1fa; --warn:#8a5a00; --warnbg:#fff5e0;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  .wrap{max-width:1000px;margin:0 auto;padding:28px 20px 64px;}
+  h1{font-size:clamp(1.5rem,3.6vw,2.1rem);margin:0 0 6px;letter-spacing:-.02em;}
+  h2{font-size:1.06rem;margin:34px 0 12px;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);}
+  p{margin:0 0 12px}
+  .lede{font-size:1.08rem;color:var(--soft);max-width:70ch;margin-bottom:22px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:14px}
+  .grid{display:grid;gap:14px}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+  .tier{border-top:4px solid var(--line)}
+  .tier.t0{border-top-color:#7b8a97}
+  .tier.t1{border-top-color:var(--accent)}
+  .tier.t2{border-top-color:var(--good)}
+  .tier h3{margin:0 0 2px;font-size:1.02rem}
+  .price{font-size:1.5rem;font-weight:650;letter-spacing:-.02em;margin:6px 0 2px}
+  .price small{font-size:.78rem;font-weight:400;color:var(--soft)}
+  .tag{display:inline-block;font-size:.7rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
+    padding:3px 8px;border-radius:999px;background:var(--accentbg);color:var(--accent);margin-bottom:8px}
+  .tag.gate{background:var(--warnbg);color:var(--warn)}
+  ul{margin:0 0 10px;padding-left:20px}
+  li{margin-bottom:6px}
+  table{width:100%;border-collapse:collapse;font-size:.92rem}
+  .scroll{overflow-x:auto}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:.74rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);background:#fbfcfd}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  .yes{color:var(--good);font-weight:700}
+  .no{color:var(--bad);font-weight:700}
+  .pill{background:var(--goodbg);color:var(--good);border-radius:8px;padding:10px 12px;font-size:.9rem;margin-bottom:10px}
+  .pill.bad{background:var(--badbg);color:var(--bad)}
+  .pill.warn{background:var(--warnbg);color:var(--warn)}
+  code{background:#eef2f5;border-radius:4px;padding:1px 5px;font-size:.86em;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .calc label{display:block;font-size:.78rem;color:var(--soft);margin:0 0 4px;font-weight:600}
+  .calc input[type=number]{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;
+    font:inherit;font-variant-numeric:tabular-nums;background:#fff}
+  .field{margin-bottom:12px}
+  .out{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:6px}
+  .out div{background:#fbfcfd;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .out span{display:block;font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft)}
+  .out b{font-size:1.22rem;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .verdict{margin-top:12px;padding:12px 14px;border-radius:10px;font-weight:600}
+  .verdict.go{background:var(--goodbg);color:var(--good)}
+  .verdict.stop{background:var(--badbg);color:var(--bad)}
+  .steps{counter-reset:s;list-style:none;padding:0;margin:0}
+  .steps li{counter-increment:s;position:relative;padding-left:38px;margin-bottom:12px}
+  .steps li::before{content:counter(s);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:50%;
+    background:var(--accent);color:#fff;font-size:.82rem;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .foot{font-size:.82rem;color:var(--soft);border-top:1px solid var(--line);margin-top:34px;padding-top:14px}
+  @media print{body{background:#fff}.wrap{padding:0;max-width:none}.card{break-inside:avoid;border-color:#ccc}}
+</style>
+</head>
+<body>
+<div style="background:#a32020;color:#fff;padding:12px 18px;font:600 15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;text-align:center">
+  SUPERSEDED &mdash; DO NOT SEND TO A CUSTOMER. This page argues the payroll and speed-to-quote case.
+  Both are rejected with numbers in <code style="background:rgba(255,255,255,.18);border-radius:4px;padding:1px 5px">docs/business-plan.md</code> &sect;1.
+  Current documents: <code style="background:rgba(255,255,255,.18);border-radius:4px;padding:1px 5px">docs/business-plan.md</code> and
+  <code style="background:rgba(255,255,255,.18);border-radius:4px;padding:1px 5px">docs/hotel-inbox-economics.html</code>.
+</div>
+<div class="wrap">
+
+  <h1>Inbox Draft Assistant for hotel reservations</h1>
+  <p class="lede">A guest writes <em>&ldquo;Hot&eacute;is em Lisboa para duas pessoas por duas noites a partir de 31 de dezembro de 2027?&rdquo;</em>
+  Your staff get a pre-filled <code>search_hotel(city, check_in, check_out, guests)</code> draft they verify and can edit field by field.
+  Nothing is booked automatically. We assume <strong>zero new bookings</strong> &mdash; the entire case is payroll.</p>
+
+  <div class="pill warn"><strong>Read this first.</strong> At roughly 1,000 staff-handled enquiries a month with a fixed roster,
+  our own model says <em>do not buy this</em>. We will tell you that in week one rather than in month twelve.
+  The offer below is built so that price follows your measured savings, not our list price.</div>
+
+  <h2>Who this is for</h2>
+  <div class="grid g2">
+    <div class="card">
+      <span class="tag">Good fit</span>
+      <ul>
+        <li><strong>5,000+ staff-handled enquiries/month</strong> &mdash; central reservation offices, small groups, OTA-heavy independent hotels.</li>
+        <li><strong>Real seasonal overtime</strong> &mdash; paid overtime is the only saving that turns into cash without cutting headcount.</li>
+        <li><strong>European Portuguese inbox traffic</strong> &mdash; pt-PT date rules, New Year boundaries, mid-message corrections.</li>
+        <li>Queue backlog and response-time complaints, even where the roster cannot shrink.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <span class="tag gate">Poor fit</span>
+      <ul>
+        <li>~1,000 enquiries/month and a fixed roster: break-even needs <strong>204 seconds saved</strong> per enquiry, and the whole manual task takes only <strong>120</strong>.</li>
+        <li>Guests already fill your search form themselves &mdash; that step is already done.</li>
+        <li>Anyone expecting a revenue-uplift story. We model none.</li>
+        <li>Teams unwilling to run a blinded timing comparison.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Three tiers</h2>
+  <div class="grid g3">
+    <div class="card tier t0">
+      <span class="tag">Tier 0 &middot; ship now</span>
+      <h3>Rules helper</h3>
+      <div class="price">$150<small>/month per property</small></div>
+      <p><strong>+$1,500 one-off setup.</strong> Date and language rules only. Runs locally in a browser,
+      no model hosting, no guest data leaves the machine. Already built &mdash; the offline trial is the product demo.</p>
+      <ul><li>Handles calendar-boundary stays</li><li>Defers relative dates and corrections to staff instead of guessing</li><li>Every field editable</li></ul>
+    </div>
+    <div class="card tier t1">
+      <span class="tag">Tier 1 &middot; the real sale</span>
+      <h3>4-week measured pilot</h3>
+      <div class="price">$2,000<small> fixed, credited against year one</small></div>
+      <p>Blinded A/B on <em>your</em> messages with <em>your</em> staff. Deliverable is a number you own:
+      seconds saved, error rate, and your spending ceiling.</p>
+      <ul><li>If the pilot fails, you keep Tier 0 and owe nothing further</li><li>Priced below the decision cost of guessing wrong</li></ul>
+    </div>
+    <div class="card tier t2">
+      <span class="tag">Tier 2 &middot; earned, not assumed</span>
+      <h3>Fine-tuned model</h3>
+      <div class="price">&le;40%<small> of your measured ceiling</small></div>
+      <p>Only sold if Tier 1 shows recurring errors the rules helper cannot fix. Compared against the
+      <em>better</em> of manual entry and Tier 0 on unseen messages &mdash; it must beat both after hosting, integration and review costs.</p>
+      <ul><li>Handled cases: &ldquo;tomorrow for three nights&rdquo;, mid-message date changes</li><li>No sale if it does not clear the bar</li></ul>
+    </div>
+  </div>
+
+  <h2>Pricing formula &mdash; yours, not ours</h2>
+  <div class="card">
+    <p>Your ceiling is <code>monthly volume &times; seconds saved &divide; 3600 &times; avoidable share &times; hourly cost</code>.
+    We price at up to 40% of it, so you keep at least 60% of every euro we create. Move the inputs:</p>
+    <div class="grid g2 calc">
+      <div>
+        <div class="field"><label for="vol">Staff-handled enquiries / month</label><input id="vol" type="number" value="5000" min="0" step="100"></div>
+        <div class="field"><label for="sec">Average seconds saved per enquiry (measured in pilot)</label><input id="sec" type="number" value="40" min="0" step="1"></div>
+        <div class="field"><label for="hit">Share of enquiries where a draft actually helps (%)</label><input id="hit" type="number" value="100" min="1" max="100" step="1"></div>
+      </div>
+      <div>
+        <div class="field"><label for="avoid">Avoidable share of saved time (%) &mdash; 100 = paid work really disappears</label><input id="avoid" type="number" value="50" min="0" max="100" step="5"></div>
+        <div class="field"><label for="rate">Loaded hourly cost ($)</label><input id="rate" type="number" value="25" min="0" step="0.5"></div>
+        <div class="field"><label for="setup">Setup + first-year fixed cost ($)</label><input id="setup" type="number" value="1500" min="0" step="100"></div>
+      </div>
+    </div>
+    <div class="out">
+      <div><span>Hours freed / month</span><b id="o-hours">&mdash;</b></div>
+      <div><span>Your monthly ceiling</span><b id="o-ceil">&mdash;</b></div>
+      <div><span>Our price (40%)</span><b id="o-price">&mdash;</b></div>
+      <div><span>Your net monthly gain</span><b id="o-net">&mdash;</b></div>
+      <div><span>Year one, after setup</span><b id="o-yr">&mdash;</b></div>
+    </div>
+    <div class="verdict" id="o-verdict">&mdash;</div>
+    <p style="font-size:.84rem;color:var(--soft);margin-top:10px">
+      Seconds saved are gross of the hit rate: if one draft in three helps, the helpful ones must save three times as much
+      to reach the same average. At 10,000/month and 1-in-3 helpful, each successful draft must save 61.2 seconds to average 20.4.</p>
+  </div>
+
+  <h2>Break-even by volume</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>Monthly enquiries</th><th class="n">Manual cost / year</th><th class="n">Seconds to save to cover a $17,000 year one</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td>1,000</td><td class="n">$10,000</td><td class="n">204 s</td><td class="no">&#10007; impossible &mdash; task is 120 s</td></tr>
+        <tr><td>5,000</td><td class="n">$50,000</td><td class="n">40.8 s</td><td class="yes">&#10003; plausible at &frac13; of the task</td></tr>
+        <tr><td>10,000</td><td class="n">$100,000</td><td class="n">20.4 s</td><td class="yes">&#10003; plausible, hit rate decides it</td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:.84rem;color:var(--soft);margin:10px 0 0">Assumes every saved hour reduces paid work. Halve the avoidable share and double the thresholds.
+    A flat $17,000/yr ($1,417/month) exceeds the ceiling of almost any property below ~10,000 enquiries &mdash; which is why we do not sell it that way.</p>
+  </div>
+
+  <h2>What we measured, and what we refuse to claim</h2>
+  <div class="grid g2">
+    <div class="card">
+      <span class="tag" style="background:var(--goodbg);color:var(--good)">Measured</span>
+      <ul>
+        <li><strong>10 of 20</strong> valid pt-PT searches came back as exact drafts; 40 prefilled values to verify.</li>
+        <li><strong>0 of 10</strong> requests that should not trigger a search produced an unwanted draft.</li>
+        <li><strong>4 of 4</strong> calendar-boundary cases, <strong>4 of 4</strong> relative-date deferrals, <strong>4 of 4</strong> corrections handled.</li>
+        <li>52-week payroll simulation on 12,000 enquiries: <strong>53.65 staff hours freed</strong>, 27.75 of them paid overtime.</li>
+        <li>Published, comparable deployments: <strong>3%</strong> shorter handling time (incremental notes vs bulk summaries) and <strong>39%</strong> shorter handling time while automating <strong>45%</strong> of sessions in a broader enterprise workflow.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <span class="tag" style="background:var(--badbg);color:var(--bad)">Not claimed</span>
+      <ul>
+        <li><strong>No 95% accuracy on your traffic.</strong> The 95.50% figure is a published general function-call benchmark for Qwen3-4B-Instruct-2507 on 400 single-function questions &mdash; it makes a trial plausible, nothing more.</li>
+        <li>Our 30 pilot cases were <strong>visible during development</strong>. They cannot establish a production rate. A 95% lower bound on 400 fresh pt-PT cases needs <strong>388/400</strong>.</li>
+        <li><strong>Zero additional bookings.</strong> No conversion lift enters the calculator.</li>
+        <li>The 3% and 39% published lifts come from abstracts without trial counts or duration, in workflows unlike hotel intake. <strong>Neither is used in your numbers.</strong></li>
+        <li>No saving counted unless paid work actually disappears.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Objections</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th style="width:32%">They say</th><th>You say</th></tr></thead>
+      <tbody>
+        <tr><td>&ldquo;It costs more than it saves.&rdquo;</td><td class="yes">&#10003; True at your volume if we charged list. So we price from your measured ceiling, and we will decline the deal in week one if the arithmetic does not close.</td></tr>
+        <tr><td>&ldquo;Our PMS/CRM already does this.&rdquo;</td><td class="yes">&#10003; Then we benchmark against your <em>fastest existing workflow including form shortcuts</em>, not against typing from scratch. If we cannot beat it, you keep Tier 0.</td></tr>
+        <tr><td>&ldquo;AI will get dates wrong in front of a guest.&rdquo;</td><td class="yes">&#10003; Staff verify four fields and edit any of them; the model never searches or books. In the pilot it returned <strong>no</strong> unwanted search across all 10 controls &mdash; it hands ambiguous requests back rather than guessing.</td></tr>
+        <tr><td>&ldquo;Guest data leaves our building.&rdquo;</td><td class="yes">&#10003; Tier 0 runs entirely locally with no network call. Tier 2 hosting and data handling are negotiated separately and only after the pilot justifies them.</td></tr>
+        <tr><td>&ldquo;Show me a 95% guarantee.&rdquo;</td><td class="no">&#10007; We will not. We will show you a blinded measurement of your own queue, with error counts and a rework rate, before you commit to a subscription.</td></tr>
+        <tr><td>&ldquo;Just re-roster instead.&rdquo;</td><td class="yes">&#10003; Often correct. Two extra regular inbox hours across 13 peak weeks removed 26 overtime hours and saved <strong>$975</strong> with no tool at all. If that closes your gap, buy nothing.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>The 4-week pilot</h2>
+  <div class="card">
+    <ol class="steps">
+      <li><strong>Time the work.</strong> A consecutive sample of recent, de-identified pt-PT messages &mdash; including incomplete and changed requests. Two employees handle each message, one manually and one with a draft, with roles randomly alternating. Both timings include copying, verification, corrections, follow-up and every handoff.</li>
+      <li><strong>Check quality blind.</strong> A third reviewer scores final fields and whether a search was appropriate, without seeing which method produced them. Wrong searches, missed searches and rework are tracked. The cases the helper passed back to staff count too.</li>
+      <li><strong>Set the ceiling.</strong> Volume &times; average seconds saved &divide; 3,600 &times; avoidable share &times; hourly cost, minus one twelfth of setup for first-year payback. That figure caps the contract. Errors up or savings short &rarr; keep the current workflow.</li>
+      <li><strong>Make the model earn it.</strong> Only then compare a fine-tuned model against the better of manual entry and Tier 0 on unseen messages, against its extra hosting, integration and review cost.</li>
+    </ol>
+  </div>
+
+  <h2>What we need from you to start</h2>
+  <div class="card">
+    <div class="grid g2">
+      <ul>
+        <li>Monthly count of <em>staff-handled</em> enquiries, split by season</li>
+        <li>A consecutive de-identified message sample (pt-PT)</li>
+        <li>Two reservations staff for four weeks, plus one blind reviewer</li>
+      </ul>
+      <ul>
+        <li>Loaded hourly cost and your overtime rate</li>
+        <li>How much of a freed hour can actually leave the payroll</li>
+        <li>Your current fastest handling time, shortcuts included</li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="foot">Sources in this repository: <code>docs/business-case.md</code> (analysis) &middot;
+  <code>docs/desk-trial.html</code> (offline trial and cost calculator &mdash; the live demo) &middot;
+  <code>docs/hotel-case-simulation.pdf</code> / <code>.xlsx</code> (52-week payroll model) &middot;
+  <code>research/desk-results.csv</code> (case results) &middot; <code>eval/cases.csv</code> (original messages) &middot;
+  <code>research/evidence-matrix.csv</code>, <code>search-log.csv</code>, <code>excluded-sources.csv</code>, <code>references.bib</code> (screened literature).
+  All prices on this page except the $17,000 illustrative bill are proposed offer terms, not measured figures.</p>
+
+</div>
+<script>
+(function(){
+  var ids=["vol","sec","hit","avoid","rate","setup"];
+  var el={};
+  ids.forEach(function(k){el[k]=document.getElementById(k);});
+  var o={hours:document.getElementById("o-hours"),ceil:document.getElementById("o-ceil"),
+    price:document.getElementById("o-price"),net:document.getElementById("o-net"),
+    yr:document.getElementById("o-yr"),verdict:document.getElementById("o-verdict")};
+  function money(v){var s=v<0?"-":"";v=Math.abs(v);
+    return s+"$"+v.toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:0});}
+  function calc(){
+    var vol=Math.max(0,+el.vol.value||0), sec=Math.max(0,+el.sec.value||0),
+      hit=Math.min(100,Math.max(1,+el.hit.value||100))/100,
+      avoid=Math.min(100,Math.max(0,+el.avoid.value||0))/100,
+      rate=Math.max(0,+el.rate.value||0), setup=Math.max(0,+el.setup.value||0);
+    var hours=vol*sec*hit/3600;
+    var ceil=hours*avoid*rate;
+    var price=ceil*0.4;
+    var net=ceil-price;
+    var yr=net*12-setup;
+    o.hours.textContent=hours.toLocaleString("en-US",{maximumFractionDigits:1});
+    o.ceil.textContent=money(ceil);
+    o.price.textContent=money(price);
+    o.net.textContent=money(net);
+    o.yr.textContent=money(yr);
+    var v=o.verdict;
+    if(ceil<=0){v.className="verdict stop";v.textContent="No measurable benefit at these inputs \u2014 we would decline this deal.";return;}
+    if(yr<0){v.className="verdict stop";
+      v.textContent="Year one is negative ("+money(yr)+"). Keep the human process, or re-roster first \u2014 at ~1,000 enquiries/month a staffing change alone saved $975.";}
+    else{v.className="verdict go";
+      v.textContent="Sell it. Year one nets "+money(yr)+" after setup; you keep 60% of every hour we free.";}
+  }
+  ids.forEach(function(k){el[k].addEventListener("input",calc);});
+  calc();
+})();
+</script>
+</body>
+</html>

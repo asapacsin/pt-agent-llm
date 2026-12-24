@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner-side deal simulator — inbox draft assistant</title>
+<style>
+  :root{
+    --ink:#131a20;--soft:#5c6b78;--line:#dce4ea;--bg:#f5f7f9;--card:#fff;
+    --good:#0c6b45;--goodbg:#e5f5ed;--bad:#a32020;--badbg:#fdeaea;
+    --warn:#8a5a00;--warnbg:#fff4de;--accent:#0b4f8a;--accentbg:#e8f1fa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:1060px;margin:0 auto;padding:26px 18px 60px}
+  h1{font-size:clamp(1.4rem,3.4vw,2rem);margin:0 0 6px;letter-spacing:-.02em}
+  h2{font-size:.95rem;margin:26px 0 10px;text-transform:uppercase;letter-spacing:.09em;color:var(--soft)}
+  .lede{color:var(--soft);max-width:74ch;margin:0 0 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:12px}
+  .presets{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+  .presets button{font:inherit;font-size:.85rem;padding:8px 13px;border-radius:999px;border:1px solid var(--line);
+    background:#fff;cursor:pointer;color:var(--ink)}
+  .presets button:hover{border-color:var(--accent);color:var(--accent)}
+  .presets button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  .grid{display:grid;gap:12px}
+  .g2{grid-template-columns:repeat(auto-fit,minmax(255px,1fr))}
+  .g3{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+  .field{margin-bottom:11px}
+  label{display:block;font-size:.75rem;font-weight:700;letter-spacing:.03em;color:var(--soft);margin-bottom:4px}
+  input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;
+    font-variant-numeric:tabular-nums;background:#fff}
+  input[type=number]:focus{outline:2px solid var(--accentbg);border-color:var(--accent)}
+  .out{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(158px,1fr))}
+  .out>div{background:#fbfcfd;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .out span{display:block;font-size:.69rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);margin-bottom:3px}
+  .out b{font-size:1.2rem;font-variant-numeric:tabular-nums;letter-spacing:-.01em;display:block}
+  .out i{font-style:normal;font-size:.74rem;color:var(--soft);display:block;margin-top:2px}
+  .verdict{margin-top:14px;padding:14px 16px;border-radius:10px;font-size:1rem}
+  .verdict.go{background:var(--goodbg);color:var(--good)}
+  .verdict.mid{background:var(--warnbg);color:var(--warn)}
+  .verdict.stop{background:var(--badbg);color:var(--bad)}
+  .verdict b{display:block;font-size:1.06rem;margin-bottom:3px}
+  table{width:100%;border-collapse:collapse;font-size:.9rem}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);background:#fbfcfd}
+  td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+  .scroll{overflow-x:auto}
+  code{background:#eef2f5;border-radius:4px;padding:1px 5px;font-size:.85em;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .note{font-size:.8rem;color:var(--soft);margin:10px 0 0}
+  .quote{border-left:3px solid var(--accent);padding:2px 0 2px 14px;margin:12px 0;color:var(--soft);font-style:italic}
+  .foot{font-size:.8rem;color:var(--soft);border-top:1px solid var(--line);margin-top:30px;padding-top:13px}
+  @media print{body{background:#fff}.wrap{padding:0;max-width:none}.presets{display:none}.card{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>Owner-side deal simulator</h1>
+  <p class="lede">Sit in the buyer's chair. Every number below is an assumption you replace with your own;
+  nothing here is a promised result. Measured inputs from this repository are marked and locked to
+  <code>research/desk-results.csv</code>: a <strong>50% draft hit rate</strong> (10 exact drafts / 20 valid searches)
+  and <strong>0 unwanted searches</strong> across 10 controls.</p>
+
+  <div class="presets" id="presets">
+    <button type="button" data-p="a">Persona A &middot; 118-room hotel</button>
+    <button type="button" data-p="b" aria-pressed="true">Persona B &middot; 6-property CRO</button>
+    <button type="button" data-p="c">Persona C &middot; DMC / agency</button>
+    <button type="button" data-p="d">CRO at 85% hit rate</button>
+  </div>
+
+  <h2>Your numbers</h2>
+  <div class="card">
+    <div class="grid g3">
+      <div class="field"><label for="vol">Enquiries handled by staff / month</label><input id="vol" type="number" value="6200" min="0" step="50"></div>
+      <div class="field"><label for="hit">Draft hit rate % (measured: 50)</label><input id="hit" type="number" value="50" min="0" max="100" step="1"></div>
+      <div class="field"><label for="save">Seconds saved when a draft is exact</label><input id="save" type="number" value="70" min="0" step="5"></div>
+      <div class="field"><label for="avoid">Avoidable share of freed time %</label><input id="avoid" type="number" value="45" min="0" max="100" step="5"></div>
+      <div class="field"><label for="rate">Loaded hourly cost, EUR</label><input id="rate" type="number" value="9.06" min="0" step="0.01"></div>
+      <div class="field"><label for="price">Our monthly price, EUR</label><input id="price" type="number" value="249" min="0" step="10"></div>
+    </div>
+    <div class="grid g3">
+      <div class="field"><label for="othours">Paid overtime hours removed / year</label><input id="othours" type="number" value="120" min="0" step="10"></div>
+      <div class="field"><label for="otrate">Overtime rate, EUR/h</label><input id="otrate" type="number" value="13.60" min="0" step="0.1"></div>
+      <div class="field"><label for="setup">One-off integration fee, EUR</label><input id="setup" type="number" value="2000" min="0" step="100"></div>
+      <div class="field"><label for="temps">Peak temps avoided per year</label><input id="temps" type="number" value="1" min="0" max="6" step="1"></div>
+      <div class="field"><label for="tempcost">Cost per temp, EUR/month</label><input id="tempcost" type="number" value="1750" min="0" step="50"></div>
+      <div class="field"><label for="tempmonths">Months each temp works</label><input id="tempmonths" type="number" value="2" min="0" max="12" step="1"></div>
+    </div>
+    <div class="grid g3">
+      <div class="field"><label for="contrib">Contribution per booking, EUR</label><input id="contrib" type="number" value="172.4" min="0" step="1"></div>
+      <div class="field"><label for="conv">Current enquiry &rarr; booking conversion %</label><input id="conv" type="number" value="24" min="0" max="100" step="0.5"></div>
+      <div class="field"><label for="adr">Check: ADR &times; nights &times; margin</label><input id="adr" type="number" value="121" min="0" step="1"></div>
+    </div>
+    <p class="note">The two payroll levers are <strong>alternatives, not additive</strong> &mdash; a fixed roster converts freed
+    hours into overtime savings; a peak-constrained desk converts them into avoided temp hires. The simulator takes the larger.</p>
+  </div>
+
+  <h2>What the deal is worth to you</h2>
+  <div class="card">
+    <div class="out">
+      <div><span>Seconds saved / enquiry</span><b id="o-sec">&mdash;</b><i>hit rate &times; saving</i></div>
+      <div><span>Hours freed / month</span><b id="o-hrs">&mdash;</b><i>before avoidability</i></div>
+      <div><span>Lever A &middot; overtime</span><b id="o-a">&mdash;</b><i>fixed roster, EUR/mo</i></div>
+      <div><span>Lever B &middot; avoided temps</span><b id="o-b">&mdash;</b><i>peak capacity, EUR/mo</i></div>
+      <div><span>Payroll ceiling</span><b id="o-ceil">&mdash;</b><i>max(A, B), EUR/mo</i></div>
+      <div><span>Net / month on payroll</span><b id="o-net">&mdash;</b><i>ceiling &minus; price</i></div>
+      <div><span>Year one, after fee</span><b id="o-yr">&mdash;</b><i>payroll only, no conversion</i></div>
+      <div><span>Break-even bookings / mo</span><b id="o-be">&mdash;</b><i>to cover the price</i></div>
+      <div><span>Break-even, % of enquiries</span><b id="o-bep">&mdash;</b><i>conversion points needed</i></div>
+      <div><span>Hit rate to close on payroll</span><b id="o-hitneed">&mdash;</b><i>with year-one fee amortised</i></div>
+    </div>
+    <div class="verdict" id="o-verdict"><b>&mdash;</b></div>
+    <p class="quote" id="o-voice"></p>
+  </div>
+
+  <h2>Where each persona lands</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>Persona</th><th class="n">Enq/mo</th><th class="n">Payroll ceiling</th><th class="n">Price</th><th class="n">Year one</th><th class="n">Break-even</th><th>Owner's answer</th></tr></thead>
+      <tbody>
+        <tr><td>A &middot; 118-room hotel, €29 tier</td><td class="n">309</td><td class="n">€11</td><td class="n">€29</td><td class="n">−€617</td><td class="n">0.15 bookings<br>0.05% of enq.</td><td>Yes, on the guarantee. Not on payroll.</td></tr>
+        <tr><td>A &middot; same hotel, €99 tier</td><td class="n">309</td><td class="n">€11</td><td class="n">€99</td><td class="n">−€1,457</td><td class="n">0.52 bookings<br>0.17% of enq.</td><td>No. Three hours a month does not carry €1,188 a year.</td></tr>
+        <tr><td>B &middot; 6-property CRO, 50% hit</td><td class="n">6,200</td><td class="n">€382</td><td class="n">€249</td><td class="n">−€407</td><td class="n">1.44 bookings<br>0.023% of enq.</td><td>Break-even. Signs only with the 90-day guarantee.</td></tr>
+        <tr><td>B &middot; same CRO, 85% hit</td><td class="n">6,200</td><td class="n">€554</td><td class="n">€249</td><td class="n">+€1,657</td><td class="n">1.44 bookings<br>0.023% of enq.</td><td>Yes on payroll alone, before any booking effect.</td></tr>
+        <tr><td>C &middot; DMC / agency</td><td class="n">9,000</td><td class="n">€357</td><td class="n">€690</td><td class="n">−€6,999</td><td class="n">12.4 bookings<br>0.14% of enq.</td><td>Yes &mdash; payroll covers 52% and one booking in 700 closes it.</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Persona C's year-one column is negative on payroll because the price is set against the
+    <em>conversion</em> break-even, not the payroll ceiling. That is the deliberate structure of the offer:
+    payroll pays part of the fee, and the guarantee covers the rest of the risk.</p>
+  </div>
+
+  <h2>The three things that decide it</h2>
+  <div class="card">
+    <ol style="margin:0;padding-left:20px">
+      <li style="margin-bottom:9px"><strong>Hit rate &mdash; and the gap is only seven points.</strong> At the measured 50% the CRO margin is €133/mo, which leaves a <strong>€407 year-one shortfall</strong> against the integration fee. The hit rate that closes year one on payroll alone is <strong>56.9%</strong>. At 85% the margin is €305/mo and year one is +€1,657. The eight recoverable miss classes in <code>desk-results.csv</code> &mdash; four relative dates, four corrections &mdash; are the whole prize, and they are what this repository's SFT and GRPO pipeline exists to attack. For a single hotel or an agency desk no hit rate closes the payroll case: those are conversion-priced by design.</li>
+      <li style="margin-bottom:9px"><strong>Volume behind one contract.</strong> <code>search_hotel</code> takes a <em>city</em>. A single hotel does not search by city; a CRO, DMC or agency does. That is why the payroll case works at 6,200 enquiries and is worthless at 309.</li>
+      <li><strong>Whether the draft arrives before a human opens the message.</strong> Without inbound integration and a one-click quote reply, time-to-quote barely moves and the conversion case has no mechanism. Until those ship, sell the payroll case to desks only.</li>
+    </ol>
+  </div>
+
+  <p class="foot">Companion document: <code>docs/business-plan.md</code>. Analysis and its conservative zero-booking
+  conclusion: <code>docs/business-case.md</code>. Offline trial and live demo: <code>docs/desk-trial.html</code>.
+  52-week payroll model: <code>docs/hotel-case-simulation.pdf</code> / <code>.xlsx</code>.
+  Measured pilot results: <code>research/desk-results.csv</code> against <code>eval/cases.csv</code>.
+  No conversion lift has been measured anywhere in this repository; the 90-day guarantee exists because of that, not despite it.</p>
+
+</div>
+<script>
+(function(){
+  var ids=["vol","hit","save","avoid","rate","price","othours","otrate","setup","temps","tempcost","tempmonths","contrib","conv","adr"];
+  var el={};ids.forEach(function(k){el[k]=document.getElementById(k);});
+  var o={};["sec","hrs","a","b","ceil","net","yr","be","bep","hitneed"].forEach(function(k){o[k]=document.getElementById("o-"+k);});
+  var verdict=document.getElementById("o-verdict"),voiceEl=document.getElementById("o-voice");
+  var presets={
+    a:{vol:309,hit:50,save:70,avoid:40,rate:9.06,price:29,othours:0,otrate:13.60,setup:400,temps:0,tempcost:1750,tempmonths:2,contrib:189.7,conv:26,adr:128},
+    b:{vol:6200,hit:50,save:70,avoid:45,rate:9.06,price:249,othours:120,otrate:13.60,setup:2000,temps:1,tempcost:1750,tempmonths:2,contrib:172.4,conv:24,adr:121},
+    c:{vol:9000,hit:50,save:70,avoid:45,rate:9.06,price:690,othours:0,otrate:13.60,setup:3000,temps:1,tempcost:1750,tempmonths:2,contrib:55.8,conv:19,adr:310},
+    d:{vol:6200,hit:85,save:70,avoid:45,rate:9.06,price:249,othours:120,otrate:13.60,setup:2000,temps:1,tempcost:1750,tempmonths:2,contrib:172.4,conv:24,adr:121}
+  };
+  function eur(v){var s=v<0?"\u2212":"";v=Math.abs(v);
+    return s+"\u20ac"+v.toLocaleString("en-US",{minimumFractionDigits:0,maximumFractionDigits:0});}
+  function num(v,d){return v.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});}
+  function calc(){
+    var g=function(k){return Math.max(0,+el[k].value||0);};
+    var vol=g("vol"),hit=Math.min(100,g("hit"))/100,save=g("save"),
+      avoid=Math.min(100,g("avoid"))/100,rate=g("rate"),price=g("price"),
+      othours=g("othours"),otrate=g("otrate"),setup=g("setup"),
+      temps=g("temps"),tempcost=g("tempcost"),tempmonths=g("tempmonths"),
+      contrib=g("contrib"),conv=g("conv");
+    var sec=hit*save;
+    var hrs=vol*sec/3600;
+    var leverA=hrs*avoid*rate+(othours*otrate/12);
+    var leverB=temps*tempcost*tempmonths/12;
+    var ceil=Math.max(leverA,leverB);
+    var net=ceil-price;
+    var yr=net*12-setup;
+    var be=contrib>0?price/contrib:0;
+    var bep=vol>0?(be/vol)*100:0;
+    var target=price+setup/12;
+    var otPart=othours*otrate/12;
+    var need=Infinity;
+    var denom=vol*save*avoid*rate/3600;
+    if(denom>0){need=(target-otPart)/denom*100;}
+    o.sec.textContent=num(sec,1);
+    o.hrs.textContent=num(hrs,1);
+    o.a.textContent=eur(leverA);
+    o.b.textContent=eur(leverB);
+    o.ceil.textContent=eur(ceil);
+    o.net.textContent=eur(net);
+    o.yr.textContent=eur(yr);
+    o.be.textContent=num(be,2);
+    o.bep.textContent=num(bep,3)+"%";
+    o.hitneed.textContent=isFinite(need)?(need<=0?"already closes":num(Math.min(100,need),0)+"%"):"n/a";
+    var cls,head,body,voice;
+    if(ceil<=0){cls="stop";head="There is no deal here.";
+      body="No measurable payroll benefit at these inputs. We would decline the contract rather than sell it.";
+      voice="\u201cGood \u2014 you told me that in week one instead of month twelve.\u201d";}
+    else if(yr>=0){cls="go";head="Worth it on payroll alone.";
+      body="Year one nets "+eur(yr)+" after the integration fee, with zero credit for any conversion effect. Sign it.";
+      voice="\u201cThe payroll covers the fee in year one. I do not even need to believe your booking story.\u201d";}
+    else if(bep<=0.25&&contrib>0){cls="mid";head="Payroll does not close it \u2014 the conversion break-even does.";
+      body="Year one is "+eur(yr)+" on payroll alone, but you need only "+num(be,2)+" extra bookings a month, "+num(bep,3)+"% of your enquiries. Take the 90-day guarantee: if median time-to-quote does not fall, the quarter is free.";
+      voice="\u201c"+num(be,2)+" bookings a month out of "+vol.toLocaleString("en-US")+" enquiries. Fine. Ninety days, measured on my traffic, or I pay nothing.\u201d";}
+    else{cls="stop";head="Do not buy at this price.";
+      body="Year one is "+eur(yr)+" on payroll, and the conversion break-even needs "+num(bep,2)+"% of enquiries \u2014 too large a bar to carry an unvalidated mechanism. Either the price falls toward the "+eur(ceil)+" ceiling, or the hit rate rises toward "+(isFinite(need)?num(Math.min(100,need),0)+"%":"a higher level")+".";
+      voice="\u201cCome back when your demo stops leaving half the searches blank.\u201d";}
+    verdict.className="verdict "+cls;
+    verdict.innerHTML="<b>"+head+"</b>"+body;
+    voiceEl.textContent="\u2014 "+voice;
+  }
+  function apply(name){
+    var p=presets[name];if(!p)return;
+    ids.forEach(function(k){if(p[k]!==undefined)el[k].value=p[k];});
+    var btns=document.querySelectorAll("#presets button");
+    for(var i=0;i<btns.length;i++){btns[i].setAttribute("aria-pressed",String(btns[i].getAttribute("data-p")===name));}
+    calc();
+  }
+  var btns=document.querySelectorAll("#presets button");
+  for(var i=0;i<btns.length;i++){btns[i].addEventListener("click",function(){apply(this.getAttribute("data-p"));});}
+  ids.forEach(function(k){el[k].addEventListener("input",function(){
+    var b=document.querySelectorAll("#presets button");
+    for(var j=0;j<b.length;j++){b[j].setAttribute("aria-pressed","false");}
+    calc();});});
+  calc();
+})();
+</script>
+</body>
+</html>
