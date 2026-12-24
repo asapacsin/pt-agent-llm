@@ -76,6 +76,23 @@
     h2 { font: 400 clamp(1.65rem, 3vw, 2.15rem)/1.2 var(--serif); letter-spacing: -.025em; }
     .section-heading p { margin-top: .25rem; color: var(--muted); font-size: .9rem; }
     .surface { background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; }
+    .handoff {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(8rem, .5fr) minmax(0, 1fr);
+      align-items: center;
+      padding: clamp(.85rem, 2vw, 1.25rem);
+    }
+    .handoff-stage {
+      align-self: stretch;
+      padding: .7rem .85rem;
+      border-radius: .6rem;
+      background: var(--trainer-bg);
+    }
+    .handoff-stage h3 { font-size: 1rem; }
+    .handoff-stage p { margin-top: .25rem; color: var(--muted); font-size: .85rem; }
+    .handoff-stage a { color: var(--trainer); }
+    .handoff .flow { gap: .3rem; }
+    .handoff .flow code { color: var(--trainer); }
     .graph {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(7.75rem, .53fr) minmax(0, 1.4fr);
@@ -256,6 +273,10 @@
 
     @media (max-width: 44rem) {
       .shell { width: min(100% - 1.5rem, 70rem); }
+      .handoff { grid-template-columns: minmax(0, 1fr); }
+      .handoff .flow { flex-direction: row; min-height: 2.25rem; }
+      .handoff .arrow { width: 1px; height: 2.25rem; }
+      .handoff .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
       .graph {
         grid-template-columns: minmax(0, 1fr);
         grid-template-areas: "trainer" "execution" "sandbox" "scoring" "reward";
@@ -308,6 +329,26 @@
       <h1>Sandboxed rollouts</h1>
       <p>During agentic GRPO, model-generated commands run inside bubblewrap. The trainer sends final predictions to a separate reward process and receives filtered verdicts.</p>
     </header>
+
+    <section class="section" aria-labelledby="handoff">
+      <div class="section-heading">
+        <h2 id="handoff">From SFT to GRPO</h2>
+      </div>
+      <div class="surface handoff">
+        <div class="handoff-stage">
+          <h3><a href="../scripts/train_sft.py">Supervised fine-tuning</a></h3>
+          <p>Train a LoRA adapter on labeled examples from the training split, including call and no-call cases. Only target completion tokens contribute to the loss.</p>
+        </div>
+        <div class="flow">
+          <span class="arrow" aria-hidden="true"></span>
+          <span>Default adapter<br><code>outputs/sft</code></span>
+        </div>
+        <div class="handoff-stage">
+          <h3><a href="../scripts/train_grpo.py">GRPO</a></h3>
+          <p>Initialize the policy from the SFT adapter and sample rollouts on complete-call cases. Set <code>sandbox.enabled</code> to <code>true</code> to use the agentic path below.</p>
+        </div>
+      </div>
+    </section>
 
     <section class="section" aria-labelledby="architecture">
       <div class="section-heading">
