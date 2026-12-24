@@ -33,6 +33,15 @@ The table assumes every saved hour reduces paid work. If only half can be remove
 
 At 10,000 enquiries, **how many drafts actually help** matters. If one in three saves time and the others cost exactly the same as before, each successful draft must save 61.2 seconds to average 20.4 seconds across the queue. That is a demanding target for four fields. Use the measured mix of real enquiries when setting a budget. The small development set supplies no estimate of that mix.
 
+## Payroll simulation for a 100-room hotel
+
+The simulation compares 52 weeks of manual and assisted handling for the same 12,000 enquiries. It assumes a fixed $52,000 salary, seven regular inbox hours per week, and $37.50 an hour for overtime. It assumes zero additional bookings.
+
+- The helper frees 53.65 staff hours. Of those, 27.75 hours reduce paid overtime, saving **$1,040.47** before tool costs. The example tool price of $17,000 in year one raises total cash spending by **$15,959.53**.
+- A staffing change alone saves **$975** if the team can assign two more regular hours to the inbox in each of the 13 peak weeks. That removes 26 paid overtime hours. The saving depends on fitting the displaced work into existing shifts.
+
+These are results from the stated assumptions for a fictional hotel. The workbook exposes the weekly workload, handling times and pay rates. [One-page simulation (PDF)](hotel-case-simulation.pdf) · [Editable 52-week workbook (Excel)](hotel-case-simulation.xlsx)
+
 ## Why test a model at all?
 
 A guest may write “tomorrow for three nights” or correct a date halfway through a message. Staff handle those cases in this demo. A model could take on some of that work. Berkeley reports **95.50%** for the configured Qwen3-4B-Instruct-2507 model on a 400-question benchmark where each question supplies one function. That makes a trial technically plausible. The benchmark measures general function calls. Portuguese date corrections and the decision to ask a guest for missing information need their own tests. [Benchmark results](https://github.com/ShishirPatil/gorilla/blob/gh-pages/data_non_live.csv) · [Questions](https://github.com/ShishirPatil/gorilla/blob/main/berkeley-function-call-leaderboard/bfcl_eval/data/BFCL_v4_simple_python.json)
