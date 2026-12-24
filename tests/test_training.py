@@ -157,7 +157,7 @@ class TrainingTests(unittest.TestCase):
 
         outcomes = iter([True, False] * 24)  # Every group is mixed, so none is skipped.
         with mock.patch.object(train, "completion_logprobs", spy), \
-                mock.patch.object(train, "encode_prompt", lambda *_: PROMPT), \
+                mock.patch.object(train, "encode_prompt", lambda *_, **__: PROMPT), \
                 mock.patch.object(train, "score_prediction", lambda *_: {"pass": next(outcomes)}):
             output = self.quiet(train.train_grpo, self.config, force_cpu=True)
         self.assertEqual(48, len(scored))
@@ -225,7 +225,7 @@ class TrainingTests(unittest.TestCase):
                 raise KeyboardInterrupt
             backward(trainer, loss)
 
-        with mock.patch.object(train, "encode_prompt", lambda _, row: PROMPT + [2 + order[row["id"]] % 10] * (order[row["id"]] % 3)), \
+        with mock.patch.object(train, "encode_prompt", lambda _, row, **__: PROMPT + [2 + order[row["id"]] % 10] * (order[row["id"]] % 3)), \
                 mock.patch.object(train, "encode_target", lambda _, row: [2 + (order[row["id"]] * 7 + i) % 10 for i in range(1 + order[row["id"]] % 4)] + [EOS]), \
                 mock.patch.object(train, "score_prediction", lambda prediction, _: {"pass": len(prediction["content"]) % 2 == 0}), \
                 mock.patch.object(train, "graded_reward", lambda prediction, _: 0.125 * (len(prediction["content"]) % 4)), \
@@ -434,6 +434,194 @@ class ConfigTests(unittest.TestCase):
         source = "".join(path.read_text(encoding="utf-8") for path in Path("pt_agent").glob("*.py"))
         for key in yaml.safe_load(Path("configs/experiment.yaml").read_text(encoding="utf-8"))["training"]:
             self.assertRegex(source, rf"(cfg|config\[\"training\"\]|train_cfg)(\.get\(|\[)\"{key}\"", key)
+
+
+class ChatMLTokenizer:
+    """Character-exact ChatML stand-in: one token per character, so ids decode back to the text.
+
+    Enough of a real tokenizer to exercise what the rollout loop actually depends on — that a
+    re-render keeps its prefix, that the mask tracks the ids, that a tool result comes back as
+    context — without a model, a download or Linux. The glue is invented; only the fact that a
+    longer conversation begins with the shorter one is relied on.
+    """
+
+    def apply_chat_template(self, messages, *, tools=None, tokenize=True, add_generation_prompt=True):
+        text = f"tools:{len(tools or ())}\n"
+        for message in messages:
+            text += f"{message['role']}\n{message['content']}\n"
+        if add_generation_prompt:
+            text += "assistant\n"
+        return self.encode(text) if tokenize else text
+
+    def encode(self, text, add_special_tokens=False):
+        return [ord(character) for character in text]
+
+    def decode(self, ids, skip_special_tokens=False):
+        return "".join(chr(token) for token in ids)
+
+
+class FakeSandbox:
+    """A rollout workspace without bubblewrap, so the loop can be driven on any host."""
+
+    def __init__(self, root: Path, stdout: str):
+        self.workspace, self.stdout = root, stdout
+        self.policy = type("Policy", (), {"interpreter": "/usr/bin/python3"})()
+        self.executions = 0
+
+    def resolve(self, relative):
+        return self.workspace / str(relative).replace("/workspace/", "").lstrip("/")
+
+    def run(self, command, *, timeout=None):
+        from pt_agent.sandbox import ExecResult
+        self.executions += 1
+        return ExecResult(argv=tuple(command), returncode=0, stdout=self.stdout, stderr="")
+
+    def run_shell(self, script, *, timeout=None):
+        return self.run(["/bin/bash", "-c", script])
+
+    def run_python(self, source, *, timeout=None):
+        return self.run(["/usr/bin/python3", str(self.resolve("spec.py"))])
+
+    def write_file(self, relative, content):
+        path = self.resolve(relative)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def read_file(self, relative, *, limit=200000):
+        return self.resolve(relative).read_text(encoding="utf-8")[:limit]
+
+    def list_files(self, relative="."):
+        return [path.name for path in self.workspace.rglob("*") if path.is_file()]
+
+    def describe(self):
+        return {"backend": "fake", "network": False}
+
+
+class AgenticRolloutTests(unittest.TestCase):
+    """The multi-turn loop driven by a scripted policy: no torch, no bwrap, no download.
+
+    A turn is a string and a trailing "\\x01" is this fake tokenizer's end-of-turn token, so its
+    absence means the turn was cut off by the budget instead of finished by the policy. The calls
+    use the `to=name` form the parser accepts, so nothing here depends on a model's markers.
+    """
+
+    CALL = 'to=run_python {"source": "print(1)"}'
+    ANSWER = 'to=search_hotel {"city": "Porto", "check_in": "2027-05-12"}'
+    FINISHED = "\x01"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.tokenizer = ChatMLTokenizer()
+        self.case = next(row for row in pilot_rows("eval/cases.csv") if row["expected_action"] == "call")
+
+    def rollout(self, turns, *, row=None, extra=None, obs_tokens=256, obs_chars=4000, steps=4,
+                max_new=64, max_length=4096, samples=1, stdout="ok"):
+        """Drive `_agent_rollout` with a policy that says exactly `turns`, one per generation."""
+        row = dict(self.case, inventory=[{"city": "Porto", "available": True}]) if row is None else row
+        prompt = train.rollout_prompt(self.tokenizer, row, agentic=True)
+        config = {"_root": self.root, "training": {"max_length": max_length, "max_new_tokens": max_new},
+                  "sandbox": {"enabled": True, "max_tool_steps": steps, "max_observation_chars": obs_chars,
+                              "max_observation_tokens": obs_tokens,
+                              "max_rollout_tokens": len(prompt) + extra if extra else max_length}}
+        sandbox, script = FakeSandbox(self.root, stdout), list(turns)
+
+        def scripted(model, tokenizer, ids, budget, temperature, pad_id, eos_id):
+            return self.tokenizer.encode(script.pop(0)) if script else []
+
+        @contextlib.contextmanager
+        def opened(cfg, *, run_dir=None, rollout_id=None, self_check=True):
+            yield sandbox
+
+        with mock.patch.object(train.Sandbox, "open", opened), mock.patch.object(train, "_generate", scripted):
+            completions, decoded, masks, stats = train._agent_rollout(
+                None, self.tokenizer, row, prompt, samples, max_new, 0.8, EOS, PAD, config, self.root)
+        return {"prompt": prompt, "completions": completions, "decoded": decoded, "masks": masks,
+                "stats": stats, "sandbox": sandbox, "row": row, "config": config}
+
+    def test_a_tool_result_returns_as_context_and_stays_out_of_the_gradient(self):
+        # The point of the agentic branch, and none of it had ever executed: the rollout prompt and
+        # the conversation re-render must be built from one tool list, or the alignment guard
+        # rejects turn one and no rollout ever reaches a sandbox.
+        out = self.rollout([self.CALL + self.FINISHED, self.ANSWER + self.FINISHED], stdout="ROOMS")
+        completion, mask, decoded, stats = out["completions"][0], out["masks"][0], out["decoded"][0], out["stats"]
+        first = len(self.tokenizer.encode(self.CALL + self.FINISHED))
+        last = len(self.tokenizer.encode(self.ANSWER + self.FINISHED))
+        self.assertEqual(1, stats["calls"])
+        self.assertEqual(1, out["sandbox"].executions)
+        self.assertEqual(len(completion), len(mask))
+        self.assertEqual([1] * first, mask[:first])
+        self.assertEqual([1] * last, mask[-last:])
+        self.assertEqual([0] * (len(mask) - first - last), mask[first:-last])
+        self.assertGreater(len(mask) - first - last, 0, "the observation and its glue have to be there to be masked")
+        self.assertIn("<observation tool=run_python ok=true>", decoded)
+        # Safe to index because this fake tokenizer maps one character to one token.
+        self.assertEqual(0, mask[decoded.index("ROOMS")], "the sandbox's own text must not be trainable")
+        self.assertTrue(stats["tools"][0]["workspace"], "the case has an inventory, so it must be mounted")
+
+    def test_a_prompt_built_on_other_tools_is_rejected_before_any_execution(self):
+        # The mirror image: a single-call prompt cannot be re-rendered as an agent conversation, and
+        # the run must say so rather than train on a mask shifted by the whole tool block. This is
+        # the shape the loop had before `rollout_prompt` existed, so the failure below is the one the
+        # agentic branch used to hit on its very first turn.
+        row = dict(self.case, inventory=[{"city": "Porto"}])
+        prompt = train.rollout_prompt(self.tokenizer, row, agentic=False)
+        config = {"_root": self.root, "training": {"max_length": 4096, "max_new_tokens": 64},
+                  "sandbox": {"enabled": True, "max_tool_steps": 4, "max_observation_chars": 4000,
+                              "max_observation_tokens": 256, "max_rollout_tokens": 4096}}
+        sandbox = FakeSandbox(self.root, "ok")
+
+        @contextlib.contextmanager
+        def opened(cfg, *, run_dir=None, rollout_id=None, self_check=True):
+            yield sandbox
+
+        with mock.patch.object(train.Sandbox, "open", opened), \
+                mock.patch.object(train, "_generate", lambda *_: self.tokenizer.encode(self.CALL + self.FINISHED)):
+            with self.assertRaisesRegex(ValueError, "re-render disagrees"):
+                train._agent_rollout(None, self.tokenizer, row, prompt, 1, 64, 0.8, EOS, PAD, config, self.root)
+        self.assertEqual(0, sandbox.executions, "a rejected rollout must not execute a tool")
+
+    def test_a_turn_cut_off_by_the_budget_is_counted_every_time(self):
+        # Only the last turn used to be inspected, so a policy that never finished a call looked
+        # exactly like one that did. Three unfinished calls, three truncations.
+        self.assertEqual(3, self.rollout([self.CALL] * 3)["stats"]["truncated"])
+
+    def test_a_finished_turn_is_not_counted_as_truncated(self):
+        self.assertEqual(0, self.rollout([self.CALL + self.FINISHED, self.ANSWER + self.FINISHED])["stats"]["truncated"])
+
+    def test_the_conversation_stops_at_its_token_budget(self):
+        # With no ceiling the sequence grows by a turn and an observation every step, and the only
+        # thing that noticed was a max_length ValueError from the middle of training.
+        out = self.rollout([self.CALL + self.FINISHED] * 8, extra=240, obs_tokens=40, steps=8)
+        completion, mask, stats = out["completions"][0], out["masks"][0], out["stats"]
+        self.assertLess(stats["calls"], 8, "the window must end the episode before the step budget does")
+        self.assertGreater(stats["capped"], 0)
+        self.assertLessEqual(len(out["prompt"]) + len(completion), 240 + len(out["prompt"]))
+        self.assertEqual(len(completion), len(mask))
+        self.assertEqual(1, mask[-1])
+
+    def test_an_observation_beyond_its_token_budget_is_clipped(self):
+        # 4000 characters is far more than 24 tokens, and an unclipped result can push the answer
+        # out of the window: the character cap bounds the log, this one bounds the gradient.
+        verbose = "x" * 1500
+        out = self.rollout([self.CALL + self.FINISHED, self.ANSWER + self.FINISHED], stdout=verbose, obs_tokens=24)
+        self.assertIn("<observation", out["decoded"][0])
+        self.assertLess(len(out["decoded"][0]), 200)
+        self.assertEqual(1, out["stats"]["calls"])
+
+    def test_a_window_smaller_than_one_turn_stops_the_run(self):
+        # The alternative is a loop that emits nothing, scores nothing and records a clean run.
+        with self.assertRaises(SystemExit) as caught:
+            self.rollout([self.CALL + self.FINISHED], extra=10)
+        self.assertIn("max_length", str(caught.exception))
+
+    def test_a_row_without_an_inventory_mounts_no_file(self):
+        out = self.rollout([self.CALL + self.FINISHED, self.ANSWER + self.FINISHED],
+                           row=dict(self.case), stdout="1")
+        self.assertFalse(out["stats"]["tools"][0]["workspace"])
+        self.assertNotIn("inventory.json", out["sandbox"].list_files("."))
 
 
 if __name__ == "__main__":

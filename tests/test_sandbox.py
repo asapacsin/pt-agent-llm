@@ -373,6 +373,26 @@ class ToolEnvironmentTests(unittest.TestCase):
         self.assertNotIn("etc/passwd", joined, self.sandbox.executed)
         self.assertTrue(joined.endswith(".py"), joined)
 
+    def test_inventory_fixture_reaches_the_workspace_without_the_answer(self):
+        row = {"id": "case:en", "inventory": [
+            {"id": "a", "city": "Porto", "check_in": "2027-05-12", "check_out": "2027-05-14", "guests": 2,
+             "rooms": 3, "available": True, "price_eur": 118, "reference_date": "2027-05-10",
+             "expected_call": {"city": "Porto", "check_in": "2027-05-12", "check_out": "2027-05-14", "guests": 2},
+             "expected_action": "call", "reference_reply": "x", "scenario_id": "case"}]}
+        self.assertTrue(agent_env.mount_inventory(self.env, row))
+        mounted = json.loads((self.sandbox.workspace / agent_env.INVENTORY_FILE).read_text(encoding="utf-8"))
+        self.assertEqual([{"id": "a", "city": "Porto", "check_in": "2027-05-12", "check_out": "2027-05-14",
+                          "guests": 2, "rooms": 3, "available": True, "price_eur": 118,
+                          "reference_date": "2027-05-10"}], mounted)
+        # A rollout is scored on extracting the call from the customer's words, so the workspace must
+        # not carry the graded field or the control text it would be read out of.
+        written = (self.sandbox.workspace / agent_env.INVENTORY_FILE).read_text(encoding="utf-8")
+        for leaked in ("expected_call", "expected_action", "reference_reply", "scenario_id"):
+            self.assertNotIn(leaked, written)
+        # A case with no inventory must not claim a file, or the prompt asks for a read of nothing.
+        self.assertFalse(agent_env.mount_inventory(self.env, {"id": "x"}))
+        self.assertEqual(["inventory.json"], self.sandbox.list_files("."))
+
     def test_a_nonzero_exit_is_reported_as_a_failed_observation(self):
         self.sandbox.result = sb.ExecResult(argv=(), returncode=3, stdout="", stderr="boom")
         record = self.env.call("run_shell", {"script": "false"})

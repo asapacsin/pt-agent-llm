@@ -9,10 +9,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .agent_env import ToolEnvironment
+from .agent_env import ToolEnvironment, mount_inventory
 from .config import rooted
 from .data import TOOL, TOOL_NAME, read_jsonl
-from .model import disable_dropout, encode_prompt, encode_target, load_model, require_ml, seed_everything
+from .model import disable_dropout, encode_prompt, encode_target, load_model, prompt_messages, require_ml, seed_everything
 from .rewardd import RewardBroker
 from .sandbox import Sandbox, sweep_stale
 from .scoring import graded_reward, parse_generated, score_prediction
@@ -27,6 +27,10 @@ AGENT_TOOLS = [
     {"type": "function", "function": {"name": "list_files", "description": "List files in the workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": [], "additionalProperties": False}}},
 ]
 AGENT_TOOL_NAMES = {tool["function"]["name"] for tool in AGENT_TOOLS}
+# The single list a rollout is both prompted with and re-rendered with. `search_hotel` has to stay
+# in it: it is the call the reward scores, so a tool set that only listed the workspace tools would
+# never have been asked to produce the answer.
+ROLLOUT_TOOLS = [TOOL, *AGENT_TOOLS]
 
 
 def _device(model):
@@ -270,7 +274,7 @@ def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = Fal
     try:
         for (index,) in trainer.batches():
             row = rows[index]
-            prompt = list(encode_prompt(tokenizer, row))
+            prompt = rollout_prompt(tokenizer, row, agentic=agentic)
             model.eval()
             if agentic:
                 completions, decoded, tmask, stats = _agent_rollout(
@@ -297,7 +301,7 @@ def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = Fal
             scale = math.sqrt(sum((reward - mean) ** 2 for reward in rewards) / samples)
             outcome = "all_correct" if all(passed) else "mixed" if any(passed) else "all_wrong"
             trainable_tokens = sum(sum(mask) for mask in tmask) if tmask else sum(map(len, completions))
-            counts = {"tool_calls": stats["calls"], "refusals": stats["refusals"]} if agentic else {}
+            counts = {"tool_calls": stats["calls"], "refusals": stats["refusals"], "capped": stats["capped"]} if agentic else {}
             trainer.add(**{f"group:{row['language']}:{outcome}": 1}, rollouts=samples, reward=sum(rewards), passed=sum(passed), tokens=trainable_tokens, truncated=stats["truncated"], **counts)
             if scale < 1e-8:
                 trainer.add(skipped=1)
@@ -339,8 +343,22 @@ def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = Fal
             broker.close()
     totals = trainer.totals
     groups = totals["rollouts"] // samples
-    return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples, "tool_calls": totals.get("tool_calls", 0), "tool_refusals": totals.get("refusals", 0),
+    # `rollout_budget_stops` is the knob to read before trusting an agentic run's length numbers: an
+    # episode ended by the window rather than by the model is a truncated conversation, and a high
+    # count means the caps are smaller than the task, not that the policy is concise.
+    return trainer.finish({"mean_sample_reward": totals["reward"] / totals["rollouts"], "zero_variance_groups_skipped": totals.get("skipped", 0), "rollout_groups": groups, "groups_by_language": trainer.group_counts(), "sampled_tokens": totals["tokens"], "rollouts_per_prompt": samples, "tool_calls": totals.get("tool_calls", 0), "tool_refusals": totals.get("refusals", 0), "rollout_budget_stops": totals.get("capped", 0),
                            **({"isolation": isolation} if isolation else {})})
+
+
+def rollout_prompt(tokenizer, row: dict, *, agentic: bool) -> list[int]:
+    """The prompt a rollout is conditioned on, from the same tool list `_render` re-renders with.
+
+    Both sides have to come from here. A prompt built with the single-call tool list and a
+    conversation built with the agent one are different sequences, and the alignment guard rejects
+    them on turn one, which is the only reason the mismatch surfaced as an error rather than as a
+    mask shifted by the whole tool block.
+    """
+    return list(encode_prompt(tokenizer, row, tools=ROLLOUT_TOOLS if agentic else None, agentic=agentic))
 
 
 def _single_turn_rollout(model, tokenizer, prompt: list[int], samples: int, max_new: int,
@@ -363,30 +381,59 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
     continuation the model conditions on, template glue and observation tokens included, so
     the sequence scored in the gradient pass is a real conversation. `trainable_masks` is 1 on
     assistant tokens and 0 elsewhere, which is what keeps tool output out of the policy
-    gradient while still feeding it back as context.
+    gradient while still feeding it back as context. `prompt` must come from `rollout_prompt` with
+    `agentic=True`, and the case's visible inventory is written into each workspace when it has one.
     """
+    base = prompt_messages(row, agentic=True)
     sandbox_cfg = config.get("sandbox") or {}
-    limit = int(sandbox_cfg.get("max_tool_steps", 4))
+    # `max_tool_steps` counts tool calls, and every one of them is followed by another turn, so an
+    # episode is one turn longer than the budget asks for.
+    steps = int(sandbox_cfg.get("max_tool_steps", 4)) + 1
     max_chars = int(sandbox_cfg.get("max_observation_chars", 4000))
-    base = prompt_messages(row)
+    obs_tokens = int(sandbox_cfg.get("max_observation_tokens", 256))
+    # The ceiling is on the whole conversation, because the whole conversation is what
+    # `sequence_logprobs` scores, what the rollout log writes and what the group buffer holds.
+    # `max_new_tokens` only ever bounds a single turn, so on its own it leaves the rollout growing
+    # until a forward pass or the buffer gives out.
+    cap = min(int(config["training"]["max_length"]),
+              int(sandbox_cfg.get("max_rollout_tokens", config["training"]["max_length"])))
+    if len(prompt) + max_new > cap:
+        raise SystemExit(
+            f"An agentic rollout needs {len(prompt)} prompt tokens plus {max_new} for one turn, but "
+            f"the rollout window is {cap}. Raise training.max_length or sandbox.max_rollout_tokens, "
+            "or lower training.max_new_tokens: with less room than one turn the loop ends before the "
+            "model can emit a tool call, and training would learn to say nothing.")
     completions: list[list[int]] = []
     decoded: list[str] = []
     masks: list[list[int]] = []
     tools_used: list[dict[str, Any]] = []
     isolation: dict[str, Any] | None = None
-    calls = refusals = truncated = 0
+    calls = refusals = truncated = capped = 0
     for _ in range(samples):
         history = list(base)
         ids = _render(tokenizer, history, base, prompt)
         tail = [0] * (len(ids) - len(prompt))
         entry = {"turns": 0, "tools": []}
-        raw: list[int] = []
         with Sandbox.open(config, run_dir=run_dir) as sandbox:
             env = ToolEnvironment(sandbox, max_observation_chars=max_chars)
-            for step in range(limit + 1):
+            entry["workspace"] = mount_inventory(env, row)
+            for step in range(steps):
+                # The budget is checked against the ids the model is actually fed, not against an
+                # estimate, so `max_length` cannot be crossed by a turn that ran long. The turn
+                # budget is not shrunk to fit: sampling some turns at 256 tokens and others at 40
+                # would make the truncation rate depend on position in the episode rather than on
+                # the policy, and that rate is a number the run is judged on.
+                if len(ids) + max_new > cap:
+                    capped += 1
+                    break
                 raw = _generate(model, tokenizer, ids, max_new, temperature, pad_id, eos_id)
                 if not raw:
                     break
+                # A turn that never emitted its end-of-turn marker was cut off by the token budget,
+                # which is what "the model could not finish the call" looks like. Counted per turn:
+                # reading only the episode's last turn hid every truncation before the final one.
+                if eos_id not in raw:
+                    truncated += 1
                 output = trim_completion(raw, eos_id)
                 text = tokenizer.decode(output, skip_special_tokens=False)
                 entry["turns"] += 1
@@ -396,7 +443,7 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
                 call = _first_call(text)
                 # search_hotel is the answer, not a tool to run: the episode ends there and the
                 # call is scored by the daemon against the hidden case.
-                if call is None or call["name"] == TOOL_NAME or step == limit:
+                if call is None or call["name"] == TOOL_NAME or step == steps - 1:
                     break
                 observation = env.call(call["name"], call["arguments"])
                 calls += env.calls
@@ -404,18 +451,29 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
                 env.calls = env.refusals = 0
                 entry["tools"].append({"tool": observation["tool"], "ok": observation["ok"],
                                       "reason": observation.get("reason", "ok"), "output": observation["output"][:500]})
-                rendered = env.render(observation)[:max_chars]
-                history = history + [{"role": "user", "content": rendered}]
-                closed = _render(tokenizer, history, base, prompt, generation_prompt=False)
-                if closed[:len(ids)] != ids:
+                # Clipped before it enters the history, so the text the template renders, the text
+                # the rollout record shows and the text the policy is conditioned on stay identical.
+                rendered = _clip_to_tokens(tokenizer, env.render(observation)[:max_chars], obs_tokens)
+                trial = history + [{"role": "user", "content": rendered}]
+                opener = _render(tokenizer, trial, base, prompt)
+                # One render per turn, and the generation-prompt variant: the opener is the closed
+                # serialization with the assistant header appended, so aligning on it checks the
+                # prefix and gives the ids the next turn is fed. Templates that re-serialise history
+                # per turn rather than monotonically fail here and stop the run, instead of shifting
+                # the mask by one token and crediting the policy for the environment's output.
+                if opener[:len(ids)] != ids:
                     raise ValueError(
                         "chat template did not reproduce the rollout prefix, so trainable spans "
                         "cannot be aligned; refusing to train on a possibly mislabelled sequence")
-                tail += [0] * (len(closed) - len(ids))
-                ids = closed
-                opener = _render(tokenizer, history, base, prompt)
-                tail += [0] * (len(opener) - len(closed))
+                if len(opener) + max_new > cap:
+                    # The call ran and its result is real; there is simply no room left to feed it
+                    # back and still emit another turn. The episode ends without it rather than as a
+                    # sequence that outgrows the window the gradient pass scores.
+                    capped += 1
+                    break
+                tail += [0] * (len(opener) - len(ids))
                 ids = opener
+                history = trial
         if not ids:
             raise ValueError(f"{row['id']}: agentic rollout produced no tokens")
         if isolation is None:
@@ -423,31 +481,42 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
         completions.append(ids[len(prompt):])
         masks.append(tail)
         decoded.append(tokenizer.decode(ids[len(prompt):], skip_special_tokens=False))
-        if raw and eos_id not in raw:
-            truncated += 1
         tools_used.append(entry)
     return completions, decoded, masks, {"calls": calls, "refusals": refusals, "truncated": truncated,
-                                         "tools": tools_used, "isolation": isolation}
+                                         "capped": capped, "tools": tools_used, "isolation": isolation}
 
 
-def prompt_messages(row: dict) -> list[dict[str, str]]:
-    from .data import system_prompt
-    return [{"role": "system", "content": system_prompt(row["reference_date"])}, {"role": "user", "content": row["user"]}]
-
-
-def _render(tokenizer, history: list[dict[str, str]], base: list[dict[str, str]], prompt: list[int],
-           *, generation_prompt: bool = True) -> list[int]:
+def _render(tokenizer, history: list[dict[str, str]], base: list[dict[str, str]], prompt: list[int]) -> list[int]:
     """Re-encode the conversation so tool turns carry real template glue, not invented glue.
 
-    The first prompt comes from `encode_prompt`, which already fixed the tool list and the
-    generation opener; the opening render is checked against it so the tool set cannot drift
-    mid-rollout.
+    `ROLLOUT_TOOLS` must be the list `rollout_prompt` built the first prompt with, because the
+    opening render is checked against those ids: a tool set that differs between the two makes every
+    turn a different sequence, and the guard turns that into one clear error instead of a silently
+    misaligned mask.
     """
     ids = [int(token) for token in tokenizer.apply_chat_template(
-        history, tools=[TOOL, *AGENT_TOOLS], tokenize=True, add_generation_prompt=generation_prompt)]
-    if generation_prompt and len(history) == len(base) and ids[:len(prompt)] != list(prompt):
+        history, tools=ROLLOUT_TOOLS, tokenize=True, add_generation_prompt=True)]
+    if len(history) == len(base) and ids[:len(prompt)] != list(prompt):
         raise ValueError("chat template re-render disagrees with the rollout prompt")
     return ids
+
+
+def _clip_to_tokens(tokenizer, rendered: str, budget: int) -> str:
+    """Shorten `rendered` until it encodes to `budget` tokens or less.
+
+    A tool result is context, so it needs a token budget and not only a character one: the budget
+    stops one verbose traceback from eating the window the policy needs to answer with, and it is
+    re-measured against the real tokenizer because characters and tokens do not convert into each
+    other for the CJK rows in this dataset.
+    """
+    for _ in range(4):
+        if not rendered:
+            return ""
+        ids = tokenizer.encode(rendered, add_special_tokens=False)
+        if len(ids) <= budget:
+            return rendered
+        rendered = tokenizer.decode(ids[:budget], skip_special_tokens=True)
+    return rendered
 
 
 def _generate(model, tokenizer, ids: list[int], max_new: int, temperature: float, pad_id: int, eos_id: int) -> list[int]:

@@ -55,8 +55,10 @@ sandbox:
   runtime_mounts: [] # Extra read-only paths, appended to those derived from the interpreter.
   etc_files: [] # Host /etc files to bind into the child. None are needed to run Python.
   reward_disclosure: reward_only # Or field_names (shaping ablation) or aggregate (held-out eval).
-  max_tool_steps: 4
+  max_tool_steps: 4 # Tool calls per episode; the episode is one turn longer.
   max_observation_chars: 4000
+  max_observation_tokens: 256 # A tool result is context the policy is conditioned on but never credited for, so it needs a token ceiling as well as a character one.
+  max_rollout_tokens: 1024 # Ceiling on the whole conversation, which is what gets scored, logged and held in the group buffer. Capped by training.max_length.
 evaluation:
   languages: [pt-PT, en, zh-TW]
   split: test

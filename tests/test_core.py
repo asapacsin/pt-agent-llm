@@ -1,5 +1,6 @@
 import unittest
 
+from pt_agent import model
 from pt_agent.data import ensure_disjoint_scenarios, pilot_rows
 from pt_agent.scoring import graded_reward, one_sided_cp_lower, parse_generated, score_prediction
 
@@ -66,6 +67,18 @@ class CoreTests(unittest.TestCase):
         result = score_prediction({"calls": [], "content": "Porto."}, row)
         self.assertTrue(result["pass"])
         self.assertTrue(result["semantic_review_required"])
+
+    def test_the_agentic_prompt_only_claims_a_file_the_workspace_has(self):
+        row = dict(self.by_id["explicit-1:en"], inventory=[{"city": "Porto", "available": True}])
+        plain = model.prompt_messages(row)[0]["content"]
+        agentic = model.prompt_messages(row, agentic=True)[0]["content"]
+        self.assertNotIn("inventory.json", plain)
+        self.assertEqual(model.WORKSPACE_NOTE + model.INVENTORY_NOTE, agentic[len(plain):])
+        # A case with no inventory must not be told to read one: the rollout would then be graded on
+        # a tool call against a file that was never written, which is a hallucination, not tool use.
+        bare = model.prompt_messages(self.by_id["explicit-1:en"], agentic=True)[0]["content"]
+        self.assertNotIn("inventory.json", bare)
+        self.assertEqual(model.WORKSPACE_NOTE, bare[len(plain):])
 
     def test_exact_confidence_gate(self):
         self.assertLess(one_sided_cp_lower(387, 400), 0.95)

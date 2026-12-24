@@ -20,6 +20,8 @@ from typing import Any, Callable
 
 from .sandbox import CHILD_WORKSPACE, Sandbox, SandboxUnavailable
 
+INVENTORY_FILE = "inventory.json"
+
 TOOL_SCHEMA = {
     "run_shell": {"description": "Run a bash script in the rollout workspace.", "parameters": {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"], "additionalProperties": False}},
     "run_python": {"description": "Run Python source in the rollout workspace.", "parameters": {"type": "object", "properties": {"source": {"type": "string"}}, "required": ["source"], "additionalProperties": False}},
@@ -157,6 +159,25 @@ def visible_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The subset of a case that is legitimately visible to the policy."""
     keep = ("id", "city", "check_in", "check_out", "guests", "rooms", "available", "price_eur", "reference_date")
     return [{key: row[key] for key in keep if key in row} for row in rows]
+
+
+def mount_inventory(env: ToolEnvironment, row: dict[str, Any]) -> bool:
+    """Put the case's visible inventory in the rollout workspace. False when the case has none.
+
+    Without this the tools have nothing to read, so a rollout can only be scored on whether the
+    model invented a call, and the agentic reward says nothing about tool use. The keep-list in
+    `visible_rows` decides what the namespace sees, and `tests/test_sandbox.py` asserts that list
+    rather than trusting this sentence. Note what it does not do: an inventory that contains the
+    case's own city and dates hands the answer to a model that reads the file, which rewards
+    retrieval over the extraction being measured. Authored fixtures should span more cities and
+    date ranges than the request, and a case whose inventory states the answer verbatim is not a
+    case this branch should train on.
+    """
+    rows = row.get("inventory")
+    if not rows:
+        return False
+    env.sandbox.write_file(INVENTORY_FILE, json.dumps(visible_rows(rows), ensure_ascii=False, indent=1))
+    return True
 
 
 def _validate(spec: dict[str, Any], arguments: dict[str, Any]) -> None:

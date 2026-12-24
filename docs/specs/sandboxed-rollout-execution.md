@@ -20,8 +20,9 @@ Six of those eight were probes asserting things a correct namespace does not do 
 bugs; the follow-up run then found a third test bug plus one real defect in the isolation layer —
 what a sandbox does after its workspace has been torn down. The Verification section records each.
 
-What remains unverified is not containment: no training run has been measured with
-`sandbox.enabled: true`, and the escape suite only exists for Linux (see Known limits).
+What remains unverified is not containment: no training run has been *measured* with
+`sandbox.enabled: true` — the agentic branch has only ever been executed against fakes — and the
+escape suite only exists for Linux (see Known limits).
 
 ## Why
 
@@ -301,7 +302,12 @@ and on `scoring.py`.
   unbounded command string is a resource bug, not because quoting is a security boundary —
   the command is passed as an `argv` array, never through a shell of the supervisor.
 - Observations are truncated and treated as untrusted text on the way back into the prompt.
-  A rollout is capped at `max_tool_steps`.
+  A rollout is capped at `max_tool_steps` tool calls, and the conversation is capped in tokens:
+  `max_observation_tokens` for one result (characters bound the record, tokens bound the window)
+  and `max_rollout_tokens` for the episode. `training.max_length` clamps both, because it is the
+  length the gradient pass will actually score.
+- The case's visible inventory is written into the workspace before the first turn when the row
+  carries one, and the system note only claims the file when it is really there.
 
 `train_grpo` gains an optional agentic branch, taken only when `sandbox.enabled` is true:
 generate → execute each tool call in the sandbox → append the observation → resample, up to
@@ -309,6 +315,19 @@ generate → execute each tool call in the sandbox → append the observation �
 never entered: no sandbox is opened, no daemon is spawned, scoring stays in-process and the
 trainable mask is `None`, so the loop remains the original single-turn strict/graded path and
 the tests and recorded results from before this change stay valid.
+
+Two values that are easy to conflate govern the branch. `training.max_new_tokens` bounds one turn;
+`min(training.max_length, sandbox.max_rollout_tokens)` bounds the conversation. The loop stops at the
+turn that would not fit instead of growing into the `max_length` check in `train_grpo`, which raises
+from the middle of a run, and it measures the ceiling against the ids the model is actually fed
+rather than an estimate. A result is clipped to `sandbox.max_observation_tokens` before it enters the
+history, because the character cap exists to bound the rollout log, not the window. The prompt and
+the conversation are built by one function, `train.rollout_prompt`, precisely because they have to be
+the same sequence.
+
+Before the first turn, `mount_inventory` writes the case's visible rows to `inventory.json`, and the
+system note claims that file only for a case that actually has one: telling the policy to read a file
+the namespace does not contain trains it to answer from a tool call it never made.
 
 ### What the gradient is allowed to credit
 
@@ -372,8 +391,10 @@ sandbox:
   etc_files: []           # host /etc files to ro-bind into the child; empty by default
   bwrap_path: ""          # only to point at a non-default bwrap binary
   reward_disclosure: reward_only
-  max_tool_steps: 4
+  max_tool_steps: 4       # tool calls per episode; the episode is one turn longer
   max_observation_chars: 4000
+  max_observation_tokens: 256
+  max_rollout_tokens: 1024  # whole-conversation ceiling, clamped by training.max_length
 ```
 
 There is deliberately no `workdir`. Rollout workspaces always live under
@@ -463,10 +484,19 @@ round-trips a file in `/workspace` must succeed, and a full two-step agentic rol
 (`write_file` then `run_python`) must produce a reward through the daemon. Without them, a
 sandbox that refuses everything would pass the whole escape suite.
 
-The gradient half of the control lives in `tests/test_training.py`, which needs the `train`
-extra: an observation mask must zero those positions' log-probabilities while leaving the
-assistant's own intact, and a mask whose length or values do not match the completion must raise.
-On a host without torch that half is unverified, which is why the CI job installs the extra.
+The gradient half of the control lives in `tests/test_training.py`: an observation mask must zero
+those positions' log-probabilities while leaving the assistant's own intact, and a mask whose length
+or values do not match the completion must raise. That needs the `train` extra, which is why the CI
+job installs it.
+
+The loop around it does not, and is deliberately tested without it. `AgenticRolloutTests` drives
+`_agent_rollout` with a character-exact fake tokenizer, a scripted policy and a stub workspace, so
+turn alignment, mask placement, the whole-conversation budget, per-turn truncation counting,
+observation clipping and the fixture mount are pinned on any host. This is not padding: the branch
+raised on its first turn in every configuration, so no model run had ever reached the code that
+feeds an observation back, and a defect list written from reading the source rather than running it
+was wrong in places — it assumed the pinned `Qwen/Qwen3-4B-Instruct-2507` template caps conversation
+length, and its `chat_template` contains no `max_turns` or `turn_count` guard at all.
 
 CI: `.github/workflows/sandbox-tests.yml` provisions the runner with
 `bash scripts/setup_sandbox.sh --install --python --preflight --demo --cpu-torch --system-python --persist --yes`
@@ -478,7 +508,7 @@ command in it and asserts the reward function is unreachable, exiting non-zero u
 hold). The job then runs the suite through the same script's `--verify` step
 (`bash scripts/setup_sandbox.sh --verify --system-python --yes`) and fails if the escape probes are
 *skipped*, because the suite is also green on a host that cannot isolate anything. The suite must be
-read as **not run** when that job is red or absent — a Windows `41 passed, 37 skipped` result says
+read as **not run** when that job is red or absent — a Windows `73 passed, 19 skipped` result says
 nothing about the sandbox.
 
 That job certified its own opposite once. The test step was `pytest | tee pytest.log`, and the
