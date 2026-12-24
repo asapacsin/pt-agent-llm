@@ -38,3 +38,18 @@ amalia,https://huggingface.co/jgalego/amalia-desenrasca-9b/raw/main/README.md,sc
 2024.emnlp-main.82,Towards Tool Use Alignment of Large Language Models,scope,Safety alignment
 2025.emnlp-main.507,PORTS: Preference-Optimized Retrievers for Tool Selection with Large Language Models,scope,Retriever training
 2025.emnlp-main.1529,LaMDAgent: An Autonomous Framework for Post-Training Pipeline Optimization via LLM Agents,scope,Post-training pipeline selection
+2024.findings-naacl.255,Interpreting User Requests in the Context of Natural Language Standing Instructions,abstract,Standing user preferences across domains
+2024.findings-emnlp.185,Contrastive Token Learning with Similarity Decay for Repetition Suppression in Machine Translation,abstract,Translation repetition
+2025.acl-industry.31,HierGR: Hierarchical Semantic Representation Enhancement for Generative Retrieval in Food Delivery Search,abstract,Food delivery retrieval
+2025.acl-industry.88,A Semi-supervised Scalable Unified Framework for E-commerce Query Classification,abstract,Query classification without a conversational outcome
+2025.emnlp-industry.87,AutoQual: An LLM Agent for Automated Discovery of Interpretable Features for Review Quality Assessment,abstract,Review ranking for review readers
+2025.emnlp-industry.148,AttributeForge: An Agentic LLM Framework for Automated Product Schema Modeling,abstract,Schema mapping conversion rather than customer purchases
+2026.acl-industry.27,GeoGround: Uncertainty-Weighted Multi-Task Learning for Geo-Alignment and Address Defect Detection,abstract,Address alignment
+2026.acl-industry.64,TrendPulse: A Simple yet Efficient Framework for Capturing Viral E-Commerce Spikes via LLM-Driven Contextualization,abstract,Detecting demand spikes
+2026.acl-industry.74,Harmonizing Dense and Sparse Signals in Multi-turn RL: Dual-Horizon Credit Assignment for Industrial Sales Agents,abstract,Sales simulator without observed customers or hotel search
+2026.emnlp-industry.63,SkillChain: Closing the Loop on Skill Evolution for Image-Based E-Commerce AI Assistants,abstract,Image assistant engagement
+2026.emnlp-industry.86,Beyond Query-Item Matching: Personalized Behavioral Relevance Modeling for E-commerce Search via Rubric-Guided Reinforcement Learning,abstract,Personalized product ranking
+2026.emnlp-industry.106,GRAM-V2: Generative Reasoning and Ranking Alignment for Large-Scale E-commerce Search,abstract,E-commerce result ranking
+2026.emnlp-industry.111,EAGER: Enrich-and-Align Generative Query Recommendation from Clicked Items in E-commerce Search,abstract,Query recommendation from prior clicks
+2026.emnlp-industry.199,Awakening Dormant Users: Modeling Intent Evolution via LLM-based Functional Role Reasoning for Generative Recommendation,abstract,Reactivation recommendations
+2026.findings-acl.766,AutoPKG: An Automated Framework for Dynamic E-commerce Product-Attribute Knowledge Graph Construction,abstract,Product knowledge graph construction

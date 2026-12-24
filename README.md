@@ -2,6 +2,8 @@
 
 Script-driven experiments for first-attempt hotel availability tool calls in European Portuguese, with English and Traditional Chinese comparison cases. The supported read-only tool is `search_hotel(city, check_in, check_out, guests)`. The current project is an experiment harness, not evidence that a model already reaches 95%.
 
+[Business case and literature review](docs/business-case.md) covers the bookings needed to break even, the evidence for a pilot and the criteria for launch.
+
 ## Environment
 
 The data preparation, schema checks, scoring utilities and unit tests run on CPU with Python 3.10+ and PyYAML. Model inference/training uses PyTorch, Transformers and PEFT. A GPU is not required by the code: `--cpu` selects full-precision CPU mode for small/local models and smoke runs. The 4B experiment on CPU can be slow and needs substantial RAM. For an RTX 4090/5090 experiment, install the PyTorch build matching the installed CUDA driver using the official PyTorch selector, then install `python -m pip install -e '.[train,cuda4]'`. Linux 4-bit QLoRA requires bitsandbytes, which is kept out of the CPU-only training extra. CUDA fit and throughput still need measurement on the target card.
