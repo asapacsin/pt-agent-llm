@@ -40,6 +40,40 @@ Prompt-level instructions ("do not read /etc", "you may only use these tools") a
 control. They are tokens, and a token-budget-limited optimiser treats them as one more
 thing to work around. Everything below is enforced by the kernel.
 
+## SFT, GRPO, and reward hacking
+
+### Supervised fine-tuning
+
+SFT trains a LoRA adapter on labeled call and no-call examples from the training split. Its
+objective is to predict the fixed target completion. The training loop uses no model-generated
+rollouts, tool execution, or scorer feedback, so it has no live reward to hack.
+
+SFT can still inherit label errors or learn shortcuts from the dataset. For example, if valid
+searches consistently use one date format, the model may fail on valid requests phrased
+differently. Check generalization on validation cases that vary phrasing, date format, and whether
+a tool call is appropriate. Keep translations and paraphrases of the same scenario in the same
+split.
+
+### GRPO and the reward boundary
+
+GRPO starts from the SFT adapter at `outputs/sft` and updates the policy using scores from sampled
+completions. Both single-turn and agentic GRPO can learn to exploit gaps between the scoring rule
+and the intended behavior. Agentic GRPO also gives the policy a tool execution surface.
+
+With `sandbox.enabled: true`, bubblewrap isolates model-generated commands from the repository,
+reference answers, and reward daemon. The trainer sends parsed predictions to the daemon over
+private pipes. The default `reward_only` disclosure returns a strict pass/fail result, a scalar
+reward, and a generic reason code. In agentic GRPO, the scalar can award partial credit on failed
+calls. Report strict exact-call accuracy separately from mean reward.
+
+### Verification and limits
+
+Containment tests verify that rollout code cannot reach protected resources. Separately, compare
+the SFT baseline and GRPO checkpoints on the same validation split and report exact-call accuracy
+and false-call rates on no-call prompts. Reserve the held-out test split for final evaluation. The
+sandbox protects the scoring boundary, while evaluation checks whether gains in reward translate
+into better task performance.
+
 ## Threat model
 
 The attacker is arbitrary code chosen by the policy, running as the training user with
@@ -238,12 +272,12 @@ and on `scoring.py`.
 
   | Mode | Returned to the pipeline | Use |
   | --- | --- | --- |
-  | `reward_only` | `pass`, scalar reward, generic reason code | GRPO/SFT/DPO training rollout |
+  | `reward_only` | `pass`, scalar reward, generic reason code | Agentic GRPO training rollout |
   | `field_names` | as above plus the set of mismatched argument **names** | ablations that need a shaping signal |
   | `aggregate` | per-language counts and intervals, never per case | held-out evaluation |
 
-  `reward_only` is the default for every training path, so a failed rollout learns that it
-  failed, not which value was correct. `field_names` exists because `graded_reward` already
+  `reward_only` is the agentic GRPO default and keeps expected argument values private.
+  `field_names` exists because `graded_reward` already
   leaks per-field correctness into the advantage — turning that off is a measured
   experiment, not a silent regression. `aggregate` never emits a per-case row, so the test
   split cannot be mined one query at a time. Reference values are never returned in any
