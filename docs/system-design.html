@@ -1,218 +1,478 @@
-<div class="wrap">
-  <h1>Sandboxed rollouts</h1>
-  <div class="row">
-    <span class="chip blue">trusted</span>
-    <span class="chip rose">untrusted</span>
-    <span class="chip green">scorer</span>
-    <span class="hint">click a box</span>
-  </div>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sandboxed rollouts · pt-agent-llm</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f5f4f0;
+      --paper: #fffefa;
+      --ink: #1c2623;
+      --muted: #505c55;
+      --line: #d8dcd3;
+      --trainer: #2d4d73;
+      --trainer-bg: #edf3fa;
+      --reward: #265b47;
+      --reward-bg: #e7f2e9;
+      --sandbox: #843f27;
+      --sandbox-bg: #fcf1e8;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      --serif: Georgia, "Times New Roman", serif;
+    }
 
-  <figure class="diagram">
-    <svg viewBox="0 0 720 560" role="img" aria-label="Sandbox design graph">
-      <defs>
-        <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#0f172a"></path>
-        </marker>
-        <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#be123c"></path>
-        </marker>
-      </defs>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font: 1rem/1.6 system-ui, sans-serif;
+    }
+    a { color: var(--reward); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible { outline: 3px solid var(--trainer); outline-offset: 4px; }
+    code { font: .91em var(--mono); }
+    h1, h2, h3, p, figure { margin: 0; }
+    [hidden] { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
 
-      <!-- denied column -->
-      <g class="node" data-id="blocked" tabindex="0" role="button" aria-label="Blocked resources">
-        <g class="pill"><rect x="540" y="112" width="164" height="44" rx="6"></rect><text x="622" y="139" class="strike">repo</text></g>
-        <g class="pill"><rect x="540" y="168" width="164" height="44" rx="6"></rect><text x="622" y="195" class="strike">scoring.py</text></g>
-        <g class="pill"><rect x="540" y="224" width="164" height="44" rx="6"></rect><text x="622" y="251" class="strike">hidden cases</text></g>
-        <g class="pill"><rect x="540" y="280" width="164" height="44" rx="6"></rect><text x="622" y="307" class="strike">$HOME</text></g>
-        <g class="pill"><rect x="540" y="336" width="164" height="44" rx="6"></rect><text x="622" y="363" class="strike">network</text></g>
-      </g>
+    .shell { width: min(100% - 2.5rem, 70rem); margin-inline: auto; }
+    .masthead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .5rem 1rem;
+      padding-block: 1rem;
+      border-bottom: 1px solid var(--line);
+      font-size: .875rem;
+    }
+    .project { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem; }
+    .project a { color: var(--ink); font-weight: 700; text-decoration: none; }
+    .project span { color: var(--muted); }
+    .spec-link { font-weight: 650; }
+    .intro { padding-block: clamp(2.5rem, 6vw, 4.5rem) 2.5rem; }
+    h1 {
+      font: 400 clamp(2.65rem, 7vw, 5.25rem)/1 var(--serif);
+      letter-spacing: -.055em;
+    }
+    .intro p {
+      max-width: 65ch;
+      margin-top: 1rem;
+      color: var(--muted);
+      font-size: clamp(1rem, 2vw, 1.125rem);
+    }
 
-      <!-- sandbox -->
-      <g class="node" data-id="child" tabindex="0" role="button" aria-label="Bubblewrap sandbox">
-        <rect x="268" y="96" width="244" height="308" rx="12" class="wall"></rect>
-        <text x="280" y="120" class="h l rose">bwrap sandbox</text>
-        <text x="500" y="120" class="s e">untrusted</text>
-        <g class="inner"><rect x="280" y="132" width="104" height="38" rx="7"></rect><text x="332" y="156" class="t">bash</text></g>
-        <g class="inner"><rect x="396" y="132" width="104" height="38" rx="7"></rect><text x="448" y="156" class="t">python</text></g>
-        <g class="inner"><rect x="280" y="178" width="104" height="38" rx="7"></rect><text x="332" y="202" class="t">subprocess</text></g>
-        <g class="inner"><rect x="396" y="178" width="104" height="38" rx="7"></rect><text x="448" y="202" class="t">env</text></g>
-        <rect x="280" y="232" width="220" height="96" rx="8" class="rw"></rect>
-        <text x="390" y="266" class="big">/workspace</text>
-        <text x="390" y="288" class="s">only writable mount</text>
-        <text x="390" y="310" class="ok">✓ per rollout · deleted after</text>
-        <rect x="280" y="340" width="220" height="52" rx="8" class="ro"></rect>
-        <text x="390" y="372" class="t">/usr · read-only</text>
-      </g>
+    .section { margin-bottom: 2.25rem; }
+    .section-heading { margin-bottom: .85rem; }
+    h2 { font: 400 clamp(1.65rem, 3vw, 2.15rem)/1.2 var(--serif); letter-spacing: -.025em; }
+    .section-heading p { margin-top: .25rem; color: var(--muted); font-size: .9rem; }
+    .surface { background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; }
+    .graph {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(7.75rem, .53fr) minmax(0, 1.4fr);
+      grid-template-areas:
+        "trainer execution sandbox"
+        "scoring . sandbox"
+        "reward . sandbox";
+      align-items: center;
+      padding: clamp(.9rem, 3vw, 2rem);
+    }
 
-      <!-- kernel -->
-      <g class="node" data-id="kernel" tabindex="0" role="button" aria-label="Kernel enforcement">
-        <rect x="268" y="424" width="244" height="112" rx="12" class="box slate"></rect>
-        <text x="390" y="452" class="h">kernel</text>
-        <g class="inner"><rect x="280" y="464" width="68" height="36" rx="7"></rect><text x="314" y="486" class="xs">namespaces</text></g>
-        <g class="inner"><rect x="362" y="464" width="68" height="36" rx="7"></rect><text x="396" y="486" class="xs">rlimits</text></g>
-        <g class="inner"><rect x="444" y="464" width="68" height="36" rx="7"></rect><text x="478" y="486" class="xs">killpg</text></g>
-      </g>
-      <path d="M390,424 L390,410" marker-end="url(#a)" class="flowline"></path>
+    .trainer { grid-area: trainer; --accent: var(--trainer); --tint: var(--trainer-bg); }
+    .reward { grid-area: reward; --accent: var(--reward); --tint: var(--reward-bg); }
+    .sandbox { grid-area: sandbox; --accent: var(--sandbox); align-self: start; }
+    .sandbox-boundary {
+      padding: .45rem;
+      border: 1px dashed var(--sandbox);
+      border-radius: .85rem;
+      background: var(--sandbox-bg);
+    }
+    .node {
+      position: relative;
+      display: block;
+      padding: .85rem 2rem .85rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--paper);
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .node:hover, .node[aria-current="true"] { border-color: var(--accent); }
+    .node[aria-current="true"] { box-shadow: inset 3px 0 var(--accent); }
+    .node::after {
+      content: "";
+      position: absolute;
+      top: 1rem;
+      right: 1rem;
+      width: .42rem;
+      height: .42rem;
+      border: solid var(--accent);
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(-45deg);
+    }
+    .trainer, .reward { background: var(--tint); }
+    .node-label {
+      display: block;
+      color: var(--accent);
+      font: 700 .7rem/1.35 var(--mono);
+      letter-spacing: .035em;
+      text-transform: uppercase;
+    }
+    .node-title { display: block; margin-top: .2rem; font-size: 1.22rem; font-weight: 700; line-height: 1.25; }
+    .node-copy { display: block; margin-top: .4rem; color: var(--muted); font-size: .85rem; line-height: 1.45; }
+    .workspace {
+      display: block;
+      margin-top: .7rem;
+      padding: .45rem .65rem;
+      border-left: 2px solid var(--sandbox);
+      background: var(--sandbox-bg);
+      font-size: .8rem;
+    }
+    .workspace code { font-weight: 700; }
+    .boundary-notes { display: grid; gap: .5rem; margin-top: .65rem; }
+    .boundary-notes .node { padding-block: .55rem; }
+    .boundary-notes .node-title { margin-top: 0; color: var(--accent); font-size: .875rem; }
+    .boundary-notes .node-copy { margin-top: .15rem; font-size: .79rem; }
 
-      <!-- trainer -->
-      <g class="node" data-id="trainer" tabindex="0" role="button" aria-label="Trainer process">
-        <rect x="8" y="96" width="232" height="170" rx="12" class="box blue"></rect>
-        <text x="124" y="122" class="h">Trainer</text>
-        <text x="124" y="142" class="s">host uid · trusted</text>
-        <g class="inner"><rect x="32" y="158" width="184" height="38" rx="7"></rect><text x="124" y="182" class="t">policy model</text></g>
-        <g class="inner"><rect x="32" y="204" width="184" height="38" rx="7"></rect><text x="124" y="228" class="t">GRPO loss</text></g>
-      </g>
+    .execution { grid-area: execution; display: grid; gap: .65rem; }
+    .mobile-scoring-label { display: none; }
+    .scoring {
+      grid-area: scoring;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      min-height: 5.25rem;
+    }
+    .flow {
+      display: flex;
+      align-items: center;
+      gap: .15rem;
+      flex-direction: column;
+      justify-content: center;
+      text-align: center;
+      color: var(--muted);
+      font: 650 .72rem/1.3 system-ui, sans-serif;
+    }
+    .scoring .flow {
+      gap: .5rem;
+      flex-direction: row;
+      text-align: left;
+      padding-inline: .4rem;
+    }
+    .arrow {
+      position: relative;
+      display: block;
+      width: calc(100% - .4rem);
+      height: 1px;
+      background: currentColor;
+      color: var(--trainer);
+    }
+    .arrow::after {
+      content: "";
+      position: absolute;
+      top: -.22rem;
+      right: 0;
+      width: .4rem;
+      height: .4rem;
+      border: solid currentColor;
+      border-width: 1px 1px 0 0;
+      transform: rotate(45deg);
+    }
+    .arrow.back { transform: rotate(180deg); }
+    .scoring .arrow { color: var(--reward); width: 1px; height: 100%; flex: 0 0 1px; }
+    .scoring .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
 
-      <!-- rewardd -->
-      <g class="node" data-id="rewardd" tabindex="0" role="button" aria-label="Reward daemon">
-        <rect x="8" y="318" width="232" height="150" rx="12" class="box green"></rect>
-        <text x="124" y="344" class="h">rewardd</text>
-        <text x="124" y="364" class="s">separate process</text>
-        <g class="inner"><rect x="32" y="378" width="184" height="38" rx="7"></rect><text x="124" y="402" class="t">hidden cases</text></g>
-        <g class="inner"><rect x="32" y="422" width="184" height="34" rx="7"></rect><text x="124" y="444" class="xs">nonce · 2 pipes</text></g>
-      </g>
+    .details { border-top: 1px solid var(--line); background: #eff2eb; border-radius: 0 0 1rem 1rem; }
+    .detail {
+      display: grid;
+      grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);
+      align-items: start;
+      gap: .35rem 1.25rem;
+      padding: 1rem clamp(.9rem, 3vw, 2rem);
+    }
+    .detail:not([hidden]) ~ .detail:not([hidden]) { border-top: 1px solid var(--line); }
+    .detail h3 { font-size: .95rem; }
+    .detail p { color: var(--muted); font-size: .875rem; }
+    .source { display: inline-block; margin-top: .15rem; font-size: .8rem; }
 
-      <!-- flow -->
-      <g class="flow">
-        <path d="M240,150 L268,150" marker-end="url(#a)"></path>
-        <text x="254" y="142" class="num">1</text>
-        <path d="M268,200 L240,200" marker-end="url(#a)"></path>
-        <text x="254" y="192" class="num">2</text>
-        <path d="M108,266 L108,318" marker-end="url(#a)"></path>
-        <text x="96" y="296" class="num">3</text>
-        <path d="M140,318 L140,266" marker-end="url(#a)"></path>
-        <text x="152" y="296" class="num">4</text>
-        <path d="M240,380 L268,380" class="cut" marker-end="url(#ar)"></path>
-        <text x="254" y="372" class="x">✕</text>
-        <path d="M540,134 L514,134" class="cut"></path><text x="527" y="131" class="x">✕</text>
-        <path d="M540,190 L514,190" class="cut"></path><text x="527" y="187" class="x">✕</text>
-        <path d="M540,246 L514,246" class="cut"></path><text x="527" y="243" class="x">✕</text>
-        <path d="M540,302 L514,302" class="cut"></path><text x="527" y="299" class="x">✕</text>
-        <path d="M540,358 L514,358" class="cut"></path><text x="527" y="355" class="x">✕</text>
-      </g>
-    </svg>
-    <p class="steps"><span class="num2">1</span> call <span class="num2">2</span> output <span class="num2">3</span> ask <span class="num2">4</span> reward <span class="rose">✕ no path</span></p>
-    <figcaption>
-      <strong id="dt">The mount namespace is the control.</strong>
-      <span id="db">Nothing here is enforced by a prompt. Click a box for the file and the mechanism.</span>
-    </figcaption>
-  </figure>
+    .lifecycle {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      counter-reset: stage;
+    }
+    .lifecycle li {
+      counter-increment: stage;
+      min-width: 0;
+      padding: .9rem 1rem 1rem;
+    }
+    .lifecycle li + li { border-left: 1px solid var(--line); }
+    .lifecycle li::before {
+      content: counter(stage, decimal-leading-zero);
+      display: block;
+      color: var(--reward);
+      font: 700 .75rem/1.5 var(--mono);
+    }
+    .lifecycle strong { display: block; margin-top: .35rem; font-size: .875rem; }
+    .lifecycle p { margin-top: .2rem; color: var(--muted); font-size: .8rem; }
 
-  <h2>Per rollout</h2>
-  <figure class="diagram">
-    <svg viewBox="0 0 720 148" role="img" aria-label="Rollout lifecycle">
-      <g class="chev"><path d="M4,14 L200,14 L218,39 L200,64 L4,64 Z" class="cf bluef"></path><text x="100" y="44" class="t">open</text></g>
-      <g class="chev"><path d="M242,14 L438,14 L456,39 L438,64 L242,64 Z" class="cf bluef"></path><text x="338" y="44" class="t">self-test</text></g>
-      <g class="chev"><path d="M480,14 L676,14 L694,39 L676,64 L480,64 Z" class="cf rosef"></path><text x="576" y="44" class="t">act ×4</text></g>
-      <g class="chev"><path d="M4,80 L200,80 L218,105 L200,130 L4,130 Z" class="cf greenf"></path><text x="100" y="110" class="t">score</text></g>
-      <g class="chev"><path d="M242,80 L438,80 L456,105 L438,130 L242,130 Z" class="cf bluef"></path><text x="338" y="110" class="t">train</text></g>
-      <g class="chev"><path d="M480,80 L676,80 L694,105 L676,130 L480,130 Z" class="cf slatef"></path><text x="576" y="110" class="t">delete</text></g>
-    </svg>
-  </figure>
+    .access { width: 100%; border-collapse: collapse; text-align: left; font-size: .85rem; }
+    .access th, .access td { padding: .65rem clamp(.65rem, 2vw, 1.25rem); }
+    .access thead th { color: var(--muted); }
+    .access thead th:nth-child(2) { color: var(--trainer); }
+    .access thead th:nth-child(3) { color: var(--reward); }
+    .access thead th:nth-child(4) { color: var(--sandbox); }
+    .access tbody tr { border-top: 1px solid var(--line); }
+    .access tbody td:last-child { background: var(--sandbox-bg); color: var(--sandbox); }
+    .access tbody tr:last-child td:last-child { border-radius: 0 0 1rem 0; }
+    .note { margin-top: .65rem; color: var(--muted); font-size: .8rem; }
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .25rem 1rem;
+      border-top: 1px solid var(--line);
+      padding-block: 1rem 2.25rem;
+      color: var(--muted);
+      font-size: .82rem;
+    }
 
-  <h2>Reach</h2>
-  <div class="diagram">
-    <svg viewBox="0 0 720 214" role="img" aria-label="Access matrix">
-      <text x="313" y="24" class="mh">trainer</text>
-      <text x="435" y="24" class="mh">rewardd</text>
-      <text x="602" y="24" class="mh">sandbox</text>
-      <g class="mlines">
-        <line x1="16" y1="34" x2="704" y2="34"></line>
-        <line x1="16" y1="62" x2="704" y2="62"></line>
-        <line x1="16" y1="90" x2="704" y2="90"></line>
-        <line x1="16" y1="118" x2="704" y2="118"></line>
-        <line x1="16" y1="146" x2="704" y2="146"></line>
-        <line x1="16" y1="174" x2="704" y2="174"></line>
-        <line x1="16" y1="202" x2="704" y2="202"></line>
-        <line x1="256" y1="12" x2="256" y2="202"></line>
-        <line x1="370" y1="12" x2="370" y2="202"></line>
-        <line x1="500" y1="12" x2="500" y2="202"></line>
-      </g>
-      <text x="28" y="56" class="mr">hidden cases</text><text x="313" y="56" class="mk ok">✓</text><text x="435" y="56" class="mk ok">✓</text><text x="602" y="56" class="mk no">✕</text>
-      <text x="28" y="84" class="mr">scoring.py</text><text x="313" y="84" class="mk ok">✓</text><text x="435" y="84" class="mk ok">✓</text><text x="602" y="84" class="mk no">✕</text>
-      <text x="28" y="112" class="mr">/workspace</text><text x="313" y="112" class="mk ok">✓</text><text x="435" y="112" class="mk no">✕</text><text x="602" y="112" class="mk rw">rw</text>
-      <text x="28" y="140" class="mr">$HOME</text><text x="313" y="140" class="mk ok">✓</text><text x="435" y="140" class="mk ok">✓</text><text x="602" y="140" class="mk no">✕</text>
-      <text x="28" y="168" class="mr">network</text><text x="313" y="168" class="mk ok">✓</text><text x="435" y="168" class="mk no">✕</text><text x="602" y="168" class="mk no">✕</text>
-      <text x="28" y="196" class="mr">sibling rollout</text><text x="313" y="196" class="mk ok">✓</text><text x="435" y="196" class="mk no">✕</text><text x="602" y="196" class="mk no">✕</text>
-    </svg>
-  </div>
+    @media (max-width: 52rem) {
+      .lifecycle { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .lifecycle li:nth-child(4) { border-left: 0; }
+      .lifecycle li:nth-child(n + 4) { border-top: 1px solid var(--line); }
+    }
 
-  <p class="ver"><strong>82 passed · 61 subtests · 0 skipped</strong> · <code>fae8a52</code></p>
-</div>
-<style>
-  :root{--blue:#1d4ed8;--rose:#be123c;--green:#166534;--slate:#475569;--ink:#0f172a;--mut:#64748b}
-  *{box-sizing:border-box}
-  .wrap{max-width:760px;margin:0 auto;padding:16px 12px 32px;background:#fff;color:var(--ink);
-        font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-  h1{margin:0 0 8px;font-size:22px;letter-spacing:-.01em}
-  h2{margin:22px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
-  .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;font-size:12px}
-  .chip{padding:2px 9px;border-radius:999px;border:1.5px solid var(--slate)}
-  .chip.blue{border-color:var(--blue);background:#eff6ff}
-  .chip.rose{border-color:var(--rose);background:#fff1f2;border-style:dashed}
-  .chip.green{border-color:var(--green);background:#f0fdf4}
-  .hint{color:var(--mut);font-style:italic}
-  .diagram{margin:0;padding:6px;border:1px solid #e2e8f0;border-radius:12px;background:#fff}
-  .diagram svg{width:100%;min-width:0;height:auto;display:block}
-  svg text{font-family:inherit}
-  svg .box{stroke-width:1.8;fill:#f8fafc}
-  svg .box.blue{fill:#eff6ff;stroke:var(--blue)}
-  svg .box.green{fill:#f0fdf4;stroke:var(--green)}
-  svg .box.slate{fill:#f8fafc;stroke:var(--slate)}
-  svg .wall{fill:#fff1f2;stroke:var(--rose);stroke-width:2.2;stroke-dasharray:8 5}
-  svg .inner rect{fill:#fff;stroke:#cbd5e1;stroke-width:1.2}
-  svg .rw{fill:#dcfce7;stroke:var(--green);stroke-width:1.6}
-  svg .ro{fill:#fff;stroke:#cbd5e1;stroke-width:1.3}
-  svg .pill rect{fill:#fff;stroke:var(--rose);stroke-width:1.2;stroke-dasharray:4 3}
-  svg .strike{font-size:12.5px;text-anchor:middle;text-decoration:line-through;text-decoration-thickness:1.4px;text-decoration-color:var(--rose)}
-  svg .h{font-size:14.5px;font-weight:700;text-anchor:middle}
-  svg .h.l{text-anchor:start;font-size:13.5px;fill:var(--rose)}
-  svg .s{font-size:10.5px;fill:var(--mut);text-anchor:middle}
-  svg .s.e{text-anchor:end}
-  svg .t{font-size:12.5px;text-anchor:middle}
-  svg .xs{font-size:10.5px;text-anchor:middle}
-  svg .big{font-size:15.5px;font-weight:700;text-anchor:middle}
-  svg .x{font-size:14px;font-weight:700;fill:var(--rose);text-anchor:middle;paint-order:stroke;stroke:#fff;stroke-width:4}
-  svg .num{font-size:10.5px;font-weight:700;fill:#fff;text-anchor:middle;paint-order:stroke;stroke:var(--ink);stroke-width:9;stroke-linejoin:round}
-  svg .ok{font-size:10.5px;fill:var(--green);text-anchor:middle;font-weight:600}
-  svg .flow path,svg .flowline{stroke:var(--ink);stroke-width:1.9;fill:none}
-  svg .flow path.cut{stroke:var(--rose);stroke-dasharray:6 4;stroke-width:1.6}
-  svg .mh{font-size:11px;fill:var(--mut);text-anchor:middle;text-transform:uppercase;letter-spacing:.05em}
-  svg .mr{font-size:13px;text-anchor:start}
-  svg .mk{font-size:16px;font-weight:700;text-anchor:middle}
-  svg .mk.ok{fill:var(--green)} svg .mk.no{fill:var(--rose)} svg .mk.rw{fill:var(--blue);font-size:13px}
-  svg .mlines line{stroke:#e2e8f0;stroke-width:1}
-  svg .cf{stroke-width:1.5}
-  svg .bluef{fill:#eff6ff;stroke:var(--blue)} svg .rosef{fill:#fff1f2;stroke:var(--rose)}
-  svg .greenf{fill:#f0fdf4;stroke:var(--green)} svg .slatef{fill:#f8fafc;stroke:var(--slate)}
-  .node{cursor:pointer}
-  .node:hover > rect,.node:focus > rect{stroke-width:3.2}
-  .node:focus{outline:none}
-  .steps{margin:8px 2px 0;font-size:11.5px;color:var(--mut);text-align:center}
-  .steps .rose{color:var(--rose);font-weight:600}
-  .num2{display:inline-block;min-width:12px;font-weight:700;color:var(--ink)}
-  .steps span{margin:0 6px}
-  figcaption{margin:8px 4px 4px;padding:9px 11px;border-left:3px solid var(--blue);background:#f8fafc;
-             border-radius:0 8px 8px 0;font-size:13.5px}
-  figcaption strong{display:block;margin-bottom:2px}
-  code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em;background:#f1f5f9;padding:1px 4px;border-radius:4px}
-  .ver{margin:14px 0 0;color:var(--mut);font-size:12.5px;text-align:right}
-  .ver strong{color:var(--green)}
-</style>
-<script>
-(function () {
-  var d = {
-    trainer: ["Trainer — trusted, host uid.", "train.py:train_grpo spawns the daemon before the first rollout. Mask: assistant 1, observation and glue 0 — tool output conditions the policy but never enters the gradient."],
-    child: ["bwrap child — one exec per tool call.", "sandbox.build_argv is the only subprocess site: --unshare-all, --clearenv + allowlist, tmpfs /etc and /tmp, new /dev and /proc, read-only interpreter mounts, one --bind to /workspace. self_test() proves it from inside."],
-    rewardd: ["rewardd — trusted, separate process.", "Two pipes, per-run nonce, close_fds=True so the child inherits nothing. Disclosure defaults to reward_only: pass/fail, never the expected arguments."],
-    blocked: ["Not mounted — nothing to trick.", "No path filter exists to defeat with .., a symlink, another interpreter or an env var. Each has a probe asserting ENOENT / EACCES / EPERM / ENETUNREACH."],
-    kernel: ["The kernel decides, not the prompt.", "Namespaces contain it; soft=hard rlimits cap it; killpg ends a hung call; --die-with-parent ends everything with the trainer. Fail-closed: a missing bwrap raises rather than running unsandboxed."]
-  };
-  var t = document.getElementById("dt"), b = document.getElementById("db");
-  document.querySelectorAll(".node").forEach(function (n) {
-    function pick() { var e = d[n.getAttribute("data-id")]; if (e) { t.textContent = e[0]; b.textContent = e[1]; } }
-    n.addEventListener("click", pick);
-    n.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); } });
-  });
-})();
-</script>
+    @media (max-width: 44rem) {
+      .shell { width: min(100% - 1.5rem, 70rem); }
+      .graph {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "trainer" "execution" "sandbox" "scoring" "reward";
+      }
+      .execution, .scoring {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .5rem;
+        min-height: 3.5rem;
+      }
+      .execution .flow { flex-direction: row; gap: .5rem; text-align: left; }
+      .execution .arrow, .scoring .arrow { width: 1px; height: 100%; flex: 0 0 1px; }
+      .execution .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
+      .scoring {
+        margin-top: 1rem;
+        padding-block: .5rem;
+        border-top: 1px solid var(--line);
+      }
+      .scoring .flow { justify-content: center; }
+      .scoring .arrow { height: 1rem; }
+      .mobile-scoring-label {
+        display: block;
+        grid-column: 1 / -1;
+        text-align: center;
+        color: var(--reward);
+        font: 700 .7rem/1.35 var(--mono);
+        text-transform: uppercase;
+      }
+      .detail { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    @media (max-width: 30rem) {
+      .lifecycle { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .lifecycle li + li { border-left: 0; }
+      .lifecycle li:nth-child(even) { border-left: 1px solid var(--line); }
+      .lifecycle li:nth-child(n + 3) { border-top: 1px solid var(--line); }
+      .access th, .access td { padding-inline: .4rem; }
+      .access { font-size: .75rem; }
+      .access code { overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead shell">
+    <div class="project"><a href="../README.md">pt-agent-llm</a><span aria-hidden="true">/</span><span>System design</span></div>
+    <a class="spec-link" href="specs/sandboxed-rollout-execution.md">Implementation spec</a>
+  </header>
+
+  <main class="shell">
+    <header class="intro">
+      <h1>Sandboxed rollouts</h1>
+      <p>During agentic GRPO, model-generated commands run inside bubblewrap. The trainer sends final predictions to a separate reward process and receives filtered verdicts.</p>
+    </header>
+
+    <section class="section" aria-labelledby="architecture">
+      <div class="section-heading">
+        <h2 id="architecture">Trust boundaries</h2>
+        <p>Select a component to see what it controls.</p>
+      </div>
+
+      <figure class="surface" aria-labelledby="architecture">
+        <div class="graph">
+          <a class="node trainer" href="#detail-trainer">
+            <span class="node-label">Trusted · host process</span>
+            <strong class="node-title">Trainer</strong>
+            <span class="node-copy">Policy model, tool supervisor and GRPO update</span>
+          </a>
+
+          <div class="execution" role="group" aria-label="Execution traffic between the trainer and sandbox">
+            <div class="flow"><span class="arrow" aria-hidden="true"></span><span>Command<span class="sr-only"> from trainer to sandbox</span></span></div>
+            <div class="flow"><span class="arrow back" aria-hidden="true"></span><span>Observation<span class="sr-only"> from sandbox to trainer</span></span></div>
+          </div>
+
+          <div class="sandbox">
+            <div class="sandbox-boundary">
+              <a class="node" href="#detail-sandbox">
+                <span class="node-label">Untrusted · Linux namespaces</span>
+                <strong class="node-title">Bubblewrap sandbox</strong>
+                <span class="node-copy">Shell and Python commands · read-only runtime</span>
+                <span class="workspace"><code>/workspace</code> · writable host mount</span>
+              </a>
+            </div>
+            <div class="boundary-notes">
+              <a class="node" href="#detail-blocked">
+                <strong class="node-title">Outside the sandbox</strong>
+                <span class="node-copy">Repository, hidden cases, host home, sibling rollouts and reward pipes. External network blocked by default.</span>
+              </a>
+              <a class="node" href="#detail-kernel">
+                <strong class="node-title">Kernel controls</strong>
+                <span class="node-copy">Namespace isolation, resource limits and timeout cleanup</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="scoring" role="group" aria-label="Scoring traffic between the trainer and reward daemon">
+            <p class="mobile-scoring-label" aria-hidden="true">Trainer ↔ reward daemon</p>
+            <div class="flow"><span class="arrow" aria-hidden="true"></span><span>Case ID + prediction<span class="sr-only"> from trainer to reward daemon</span></span></div>
+            <div class="flow"><span class="arrow back" aria-hidden="true"></span><span>Filtered verdict<span class="sr-only"> from reward daemon to trainer</span></span></div>
+          </div>
+
+          <a class="node reward" href="#detail-reward">
+            <span class="node-label">Trusted · separate process</span>
+            <strong class="node-title">Reward daemon</strong>
+            <span class="node-copy">Hidden cases, scoring and disclosure policy</span>
+          </a>
+        </div>
+
+        <figcaption class="details" aria-live="polite">
+          <article class="detail" id="detail-trainer">
+            <div>
+              <h3>Trainer</h3>
+              <a class="source" href="../pt_agent/train.py"><code>pt_agent/train.py</code></a>
+            </div>
+            <p>The supervisor validates tool calls and keeps file tools scoped to the rollout workspace. Tool observations feed the next model turn. The GRPO mask lets only assistant-generated tokens contribute to the loss.</p>
+          </article>
+          <article class="detail" id="detail-sandbox">
+            <div>
+              <h3>Bubblewrap sandbox</h3>
+              <a class="source" href="../pt_agent/sandbox.py"><code>pt_agent/sandbox.py</code></a>
+            </div>
+            <p>Each shell or Python call starts a fresh child. Calls in the same rollout share <code>/workspace</code>, the only writable host mount. Temporary scratch files stay inside the child namespace.</p>
+          </article>
+          <article class="detail" id="detail-blocked">
+            <div>
+              <h3>Outside the sandbox</h3>
+              <a class="source" href="specs/sandboxed-rollout-execution.md#filesystem-policy">Filesystem policy</a>
+            </div>
+            <p>The mount namespace omits the repository, scoring code, hidden cases, host home and other rollouts. The child inherits no reward pipes. The default network namespace has no route to external services.</p>
+          </article>
+          <article class="detail" id="detail-kernel">
+            <div>
+              <h3>Kernel controls</h3>
+              <a class="source" href="../pt_agent/sandbox.py"><code>pt_agent/sandbox.py</code></a>
+            </div>
+            <p>Linux namespaces isolate filesystem, process and network views. Resource limits guard against runaway work, and timed-out commands are killed as a process group. A missing or unusable bubblewrap stops the rollout.</p>
+          </article>
+          <article class="detail" id="detail-reward">
+            <div>
+              <h3>Reward daemon</h3>
+              <a class="source" href="../pt_agent/rewardd.py"><code>pt_agent/rewardd.py</code></a>
+            </div>
+            <p>The trainer exchanges requests and responses over pipes with a per-run nonce. In the default <code>reward_only</code> mode, the response carries pass/fail, a scalar reward and a generic reason code. Reference values stay with the scorer.</p>
+          </article>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="section" aria-labelledby="lifecycle">
+      <div class="section-heading">
+        <h2 id="lifecycle">Rollout lifecycle</h2>
+      </div>
+      <ol class="lifecycle surface" role="list">
+        <li><strong>Open workspace</strong><p>Create a private directory for the sample.</p></li>
+        <li><strong>Check isolation</strong><p>Verify namespace and runtime access.</p></li>
+        <li><strong>Run tool loop</strong><p>Feed observations back to the policy for up to four tool calls by default.</p></li>
+        <li><strong>Delete workspace</strong><p>Close the sandbox and remove the sample directory.</p></li>
+        <li><strong>Score prediction</strong><p>Send the parsed answer to the reward daemon.</p></li>
+        <li><strong>Update policy</strong><p>Compute group advantages and apply the token mask.</p></li>
+      </ol>
+    </section>
+
+    <section class="section" aria-labelledby="reach">
+      <div class="section-heading">
+        <h2 id="reach">Access by component</h2>
+        <p>Default agentic rollout configuration</p>
+      </div>
+      <div class="surface">
+        <table class="access" aria-labelledby="reach" aria-describedby="access-note">
+          <thead>
+            <tr><th scope="col">Resource</th><th scope="col">Trainer</th><th scope="col">Reward daemon</th><th scope="col">Sandbox</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Hidden cases</th><td>Host access</td><td>Scores cases</td><td>Absent</td></tr>
+            <tr><th scope="row"><code>scoring.py</code></th><td>Host access</td><td>Runs scorer</td><td>Absent</td></tr>
+            <tr><th scope="row">Rollout files</th><td>Owns directory</td><td>Host access</td><td>Read/write in <code>/workspace</code></td></tr>
+            <tr><th scope="row">Host home</th><td>Host access</td><td>Host access</td><td>Absent</td></tr>
+            <tr><th scope="row">Sibling rollout files</th><td>Host access</td><td>Host access</td><td>Absent</td></tr>
+            <tr><th scope="row">External network</th><td>Host network</td><td>Host network</td><td>No route</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" id="access-note">Both trusted processes have host permissions. The reward daemon listens on no socket and has no sandbox workspace mount.</p>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <span>Recorded Linux run (<code>5f0d1f8</code>) · 82 tests passed · 61 subtests passed · 0 skipped</span>
+    <a href="specs/sandboxed-rollout-execution.md#verification">Verification details</a>
+  </footer>
+
+  <script>
+    const nodes = [...document.querySelectorAll(".graph .node")];
+    const panels = nodes.map(node => document.getElementById(node.hash.slice(1)));
+
+    function showDetail() {
+      const active = nodes.find(node => node.hash === location.hash) || nodes[0];
+      nodes.forEach((node, index) => {
+        const selected = node === active;
+        if (selected) {
+          node.setAttribute("aria-current", "true");
+        } else {
+          node.removeAttribute("aria-current");
+        }
+        panels[index].hidden = !selected;
+      });
+    }
+
+    nodes.forEach(node => {
+      node.addEventListener("click", event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        history.replaceState(null, "", node.hash);
+        showDetail();
+        document.querySelector(node.hash).scrollIntoView({ block: "nearest" });
+      });
+    });
+    window.addEventListener("hashchange", showDetail);
+    showDetail();
+  </script>
+</body>
+</html>

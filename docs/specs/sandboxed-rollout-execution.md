@@ -91,11 +91,10 @@ file descriptors and environment.
 
 ## Design
 
-[`docs/system-design.html`](../system-design.html) draws this section: trainer and `rewardd` as
-two trusted processes on the left, the `bwrap` mount namespace as the single dashed wall in the
-middle, the denied targets struck out on the right with no arrow reaching them, and a reach matrix
-that is the only place a ✓ or an ✕ is claimed. Open it in a browser; clicking a box names the file
-and the mechanism behind it. The prose below is the authority — the graph is a map of it.
+Open the [system design graph](../system-design.html) in a browser to trace tool calls,
+observations, and verdicts across the trainer, bubblewrap sandbox, and reward daemon. Select a
+component for its implementation details. The page also shows the rollout lifecycle and default
+access for each process.
 
 ### Backend selection is fail-closed
 

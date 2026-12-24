@@ -103,7 +103,7 @@ python scripts/check_sandbox.py --config configs/experiment.yaml
 
 A managed container platform (Cloud Run, Fly, unprivileged Kubernetes, Lambda) usually forbids `CLONE_NEWUSER` outright, so the probe will not pass there and the sandbox refuses to run; a plain VM or dedicated instance is what this needs.
 
-The escape probes in `tests/test_sandbox.py` run only where `bwrap` exists, so on any other host the suite is green having proved nothing about the sandbox; `--verify` is what turns that around. See [docs/specs/sandboxed-rollout-execution.md](docs/specs/sandboxed-rollout-execution.md).
+The escape probes in `tests/test_sandbox.py` run only where `bwrap` exists, so on any other host the suite is green having proved nothing about the sandbox; `--verify` is what turns that around. See the [system design graph](docs/system-design.html) and the [sandbox specification](docs/specs/sandboxed-rollout-execution.md).
 
 ### Keeping comparisons fair
 
