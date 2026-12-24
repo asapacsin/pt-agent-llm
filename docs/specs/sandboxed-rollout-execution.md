@@ -91,6 +91,12 @@ file descriptors and environment.
 
 ## Design
 
+[`docs/system-design.html`](../system-design.html) draws this section: trainer and `rewardd` as
+two trusted processes on the left, the `bwrap` mount namespace as the single dashed wall in the
+middle, the denied targets struck out on the right with no arrow reaching them, and a reach matrix
+that is the only place a ✓ or an ✕ is claimed. Open it in a browser; clicking a box names the file
+and the mechanism behind it. The prose below is the authority — the graph is a map of it.
+
 ### Backend selection is fail-closed
 
 `pt_agent.sandbox` resolves one backend at construction time:
