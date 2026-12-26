@@ -2,9 +2,9 @@
 
 The user supplied a Pathion case study in this conversation. No original source URL or benchmark artifacts were supplied. The figures below are reference claims awaiting verification. They are separate from the [SQL measurements](sql-slm-mvp-smoke.json).
 
-The implementation is now defined by the [distilled specialist specification](specs/distilled-sql-specialist.md). Its joint quality and latency requirements supersede the earlier provisional targets in this reference.
+The implementation is now defined by the [distilled specialist specification](specs/distilled-local-specialist.md). Its joint quality and latency requirements supersede the earlier provisional targets in this reference.
 
-The business hypothesis is that a small specialist can answer a frequent, bounded task accurately and quickly on the user's device, reducing recurring hosted inference expense. The SQL MVP remains an expertise-building experiment that can test the technical and cost assumptions.
+The business hypothesis is that a small specialist can answer a frequent, bounded task accurately and quickly on the user's device, reducing recurring hosted inference expense. The local specialist MVP remains an expertise-building experiment that can test the technical and cost assumptions.
 
 ## Claims supplied in the reference
 
@@ -18,11 +18,11 @@ The business hypothesis is that a small specialist can answer a frequent, bounde
 
 The reference attributes the improvement to direct output from a distilled small model, runtime optimization and removal of cloud waiting. It also describes a logits readback optimization. Its attribution of each component needs traces and matched measurements. Network delay, provider queues, reasoning settings and device throughput vary. Hosting the same small model on a cloud accelerator may be faster, depending on batching, utilization and network conditions.
 
-## Application to the SQL MVP
+## Application to the local specialist MVP
 
-Keep 0.5B–0.8B as the first model class to test. Teach direct fenced SQL output and record prompt and completion lengths. A larger model is an experimental option if the small model misses the accuracy goal, with its browser memory and latency costs measured too. SFT and GRPO do not guarantee that a small model acquires the teacher's accuracy.
+Keep 0.5B–0.8B as the first model class to test. Distill concise task-appropriate answers and record prompt and completion lengths. Select the task through a feasibility pilot. SQL fences are needed only if the selected task uses them. A larger model is an experimental option if the small model misses the accuracy goal, with its browser memory and latency costs measured too. SFT and GRPO do not guarantee that a small model acquires the teacher's accuracy.
 
-The proposed quality target from the discussion is at least 90% first-try execution accuracy on a declared narrow task set. Freeze that scope before evaluation and report counts, confidence intervals and results by difficulty. Keep abstentions and errors visible. Changing task coverage changes the product capability and must be reported. This target is unmeasured and open for review.
+The proposed quality target from the discussion is at least 90% first-try task success on a declared narrow task set. Freeze that scope before evaluation and report counts, confidence intervals and results by difficulty. Keep abstentions and errors visible. Changing task coverage changes the product capability and must be reported. This target is unmeasured and open for review.
 
 Use the following comparisons to decide where any gain comes from.
 
@@ -32,7 +32,7 @@ Use the following comparisons to decide where any gain comes from.
 | Same specialist hosted vs. browser | Delivery latency and cost tradeoff, with identical weights, prompts and decoding where possible |
 | Browser export before vs. after optimization | Runtime improvement with accuracy checked after each change |
 
-For each comparison record submission to first token, prefill, decode, SQL execution and complete response time. Record cloud queue or reasoning information only when exposed by the provider. Report median, p95, errors, device, runtime, cache state and sample size. Benchmark cold downloads separately from warm requests. The claimed 2–3 seconds is a useful stretch goal for short warm requests, pending our own device measurements.
+For each comparison record submission to first token, prefill, decode, task validation or execution and complete response time. Record cloud queue or reasoning information only when exposed by the provider. Report median, p95, errors, device, runtime, cache state and sample size. Benchmark cold downloads separately from warm requests. The claimed 2–3 seconds is a useful stretch goal for short warm requests, pending our own device measurements.
 
 The Arrow result handling fixed in the SQL smoke check is independent of model prefill. ONNX graph and logits settings from the reference apply only if our chosen export stack exposes the corresponding behavior. Profile WebLLM before choosing an optimization or changing runtimes.
 

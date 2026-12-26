@@ -1,19 +1,22 @@
-# SQL SLM MVP
+# Local specialist MVP
 
-A learning project for distilling a strong teacher into a 0.5B–0.8B text-to-SQL specialist that runs in a browser. Train concise direct SQL outputs, improve weak operations with verified teacher examples, and optimize 4-bit WebGPU inference. The proposed student is Qwen2.5-Coder-0.5B-Instruct.
+Build a small distilled model that answers a useful class of questions accurately and quickly in the browser. The question type is flexible. Educational hints, structured extraction, context-grounded answers and SQL are candidates. Select a task using data feasibility, trustworthy evaluation and browser performance.
 
-The target is ≥90% first-try execution accuracy on the defined clean and legacy tasks, a clean score within three percentage points of the teacher, and warm median latency ≤2 seconds with p95 ≤3 seconds on the reference device. These are requirements awaiting measurements. [Technical specification](docs/specs/distilled-sql-specialist.md)
+The objective is fixed. The final model should achieve ≥90% task success on primary and challenge sets, stay within three percentage points of teacher success on the primary set, and return complete answers with warm median ≤2 seconds and p95 ≤3 seconds on the reference device. These are targets awaiting measurements.
 
-## MVP plan
+[Technical specification](docs/specs/distilled-local-specialist.md) · [Checklist](docs/mvp-checklist.md) · [Resources](docs/mvp-resources.md) · [Experiments](EXPERIMENTS.md)
 
-1. Distill verified teacher answers. Pilot 50 proposals, validate SQL in an isolated worker and freeze independent tests. Start with 500 training examples and add verified examples for weak operations when validation justifies it.
-2. Preserve accuracy with short outputs. Use response-only LoRA SFT and error-focused distillation. Test GRPO when SFT provides usable reward variation. Compare teacher and student predictions against a private trusted scorer.
-3. Optimize browser delivery. Profile prefill, decode, caches and GPU transfers, export 4-bit weights, and execute generated SQL with DuckDB-WASM. Require quality and latency to pass together on the final browser build.
+## Approach
 
-## Status
+1. Pilot candidate tasks and freeze the selected capability, output contract and quality measure. Use reviewed rubrics for prose and reliable verifiers for executable or structured answers.
+2. Distill strong teacher answers into a 0.5B–0.8B student using response-only SFT. Improve weak skills with additional verified examples. Apply GRPO when its reward is reliable and useful.
+3. Optimize direct output, 4-bit weights, prompt length, prefill, decode and GPU transfers. Test quality and complete-response latency together.
+4. Compare hosted and local quality, speed and cost per correct useful answer. Keep scoring references private and isolate executable outputs against reward hacking.
 
-The first local checks passed on the synthetic database. All 20 fixed queries returned the same rows in Python DuckDB and Chromium DuckDB-WASM. A Linux isolation probe also passed. The next step is to validate the scorer and review 50 teacher proposals. Model accuracy, training cost and browser inference remain unmeasured.
+## Current progress
 
-The initial investigation targets two weeks and under US$20 in GPU compute. [Evaluation checklist](docs/sql-slm-mvp-checklist.md) · [Resources and reproduction steps](docs/sql-slm-mvp-resources.md) · [Raw measurements](docs/sql-slm-mvp-smoke.json) · [Experiment plan](EXPERIMENTS.md)
+Existing SQL development probes passed native and browser execution checks and an outer-host isolation check. These are candidate-specific measurements. No task has demonstrated the model quality or browser inference targets yet. [SQL evidence](docs/sql-slm-mvp-smoke.json)
 
-The earlier hotel experiment and Macau business research are documented in the project history, which links to the existing Python harness. [Project history](HISTORY.md)
+The initial investigation targets two weeks and <US$20 in GPU compute, with teacher, review and delivery costs recorded separately. The repository retains its existing name while its task scope remains flexible.
+
+[Case reference](docs/local-specialist-reference.md) · [Project history](HISTORY.md)

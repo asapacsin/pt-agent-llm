@@ -6,7 +6,7 @@ The repository started as `pt-agent-llm`, an experiment in European Portuguese h
 
 The Macau research examined six workflows for a standalone small-model SFT and GRPO product. The hospitality group covered supplier credit and invoice reconciliation, event and MICE quotation, and reservation changes. The other group covered financial compliance, public tender pre-checks, and GBA/Lusophone trade and customs. Simulated buyer reviews rejected the offers. The follow-up analysis found that each candidate failed within the assumptions and cost limits studied. Depending on the workflow, existing staff or software competed on cost, transaction volume limited savings, or integration and maintenance cost more than the savings could support. The findings apply to the modeled offers and assumptions. Actual customer demand and adjacent product designs remain untested.
 
-The project pivoted to learning how to train, verify, quantize, and self-host a small model. The new text-to-SQL experiment uses executable database results as the success measure. [Evaluation checklist](docs/sql-slm-mvp-checklist.md)
+The project pivoted to learning how to train, verify, quantize, and self-host a small model. SQL supplied the first development probes. The current objective is a distilled local specialist with high task quality and low browser latency. The task can be hints, extraction, context-grounded answers, SQL or another verifiable capability selected through a feasibility pilot. [Evaluation checklist](docs/mvp-checklist.md)
 
 ## Engineering lessons carried forward
 
