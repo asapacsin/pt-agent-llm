@@ -1,0 +1,54 @@
+{
+  "date_utc": "2026-12-26",
+  "parent_commit": "e18854121a97e2703348bad10e81ad057d8b324e",
+  "source_sha256": {
+    "scripts/check_sql_mvp.py": "d12f2989d6fedc03b553454af81139b87215044da921e28bea758392b1f4780a",
+    "scripts/check_sql_browser.py": "2c8557593d2402d8cbe1a85bb2a84c2430fea0d4a706b41d253a5d2503fa615b",
+    "pt_agent/sandbox.py": "325c83b3f25d40b0dc7dd1c5ca2af97e119c06a705d30e7beaea607316f5b406"
+  },
+  "scope": "Fixed SQL only. Combined from separate --isolation (outer host) and --browser runs with identical fixture hashes. Both optional probes used clean seed 17.",
+  "clean_environment_recheck": {
+    "same_fixture_hashes": true,
+    "sandbox_probe": "passed",
+    "matching_queries": 20,
+    "webgpu_adapter": false,
+    "warm_sql_ms": {"n": 100, "median": 1.6, "p95": 10.1}
+  },
+  "duckdb": "1.4.5",
+  "fixtures": {
+    "17": {
+      "data_sha256": "add49ae1f8868b30f2dd38d1694865ce1857617ecb40220602caf41110c009b7",
+      "clean_sha256": "274eb4af4db019ad3d12378f4894c9de46a3c1e935700fec4dfc71f25f379b68",
+      "legacy_sha256": "3270e41ffa6d9ba264c66c1149a10c99a6c085f33af6a5a8506ae81960fb34f9",
+      "clean_bytes": 2371584
+    },
+    "29": {
+      "data_sha256": "f3d08f4faf79eabcf46a845c503dee6cde8377d6c9b550aa52d59f002a75e232",
+      "clean_sha256": "c22c609e582a6f0106ebd96a2abfb35c4bd81f88201dc869660bf74532d2ec3a",
+      "legacy_sha256": "6064fe8cbd3b4358f125165e6c246a10f58ae585641d423afff221004c0577bc",
+      "clean_bytes": 2371584
+    }
+  },
+  "probes_per_fixture": 20,
+  "tables": 8,
+  "sandbox_probe": {
+    "status": "passed",
+    "sql_timeout_seconds": 2,
+    "child_seconds": [0.149, 0.097, 0.081, 0.093, 0.081]
+  },
+  "browser": {
+    "version": "v1.4.3",
+    "webgpu_api": true,
+    "webgpu_adapter": false,
+    "chromium": "156.0.8078.79",
+    "matching_queries": 20,
+    "warm_sql_ms": {
+      "n": 100,
+      "median": 1.6,
+      "p95": 5.1,
+      "samples": [1.7, 4, 3.8, 1.1, 1.4, 1.2, 1.8, 2, 1.3, 1.4, 1.5, 0.7, 0.8, 1.8, 1.3, 1.1, 1.4, 4.1, 5.3, 5.1, 4.4, 3.5, 1.9, 1.5, 1.9, 2, 5.4, 12.1, 3.2, 2.2, 1.6, 1.7, 1.4, 3.9, 2.5, 1.4, 2.5, 1.8, 3.3, 7.3, 0.8, 1.5, 1, 0.8, 1.8, 1.1, 0.9, 1, 1.1, 1.4, 1.2, 0.9, 0.7, 3, 2, 1.4, 1.6, 2.5, 2.2, 3.4, 0.9, 2.4, 2.6, 0.9, 1.3, 1.3, 1.1, 0.9, 1, 1.1, 1.4, 0.8, 0.8, 2.8, 1.4, 1.4, 1.1, 1.8, 2, 3.8, 1.3, 1.3, 2, 1.1, 1.8, 1.4, 1.1, 1.4, 14.3, 2.5, 2, 1, 1.3, 2, 2.1, 3.8, 1.7, 2.9, 2.5, 3.5]
+    }
+  },
+  "rows": 865,
+  "null_counts_17_29_mutated": [19, 19, 18]
+}

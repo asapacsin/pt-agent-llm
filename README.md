@@ -1,15 +1,19 @@
 # SQL SLM MVP
 
-A learning project for training and self-hosting a small text-to-SQL model. The MVP takes a plain-English question about a synthetic e-commerce database, generates a SQL query, and checks the returned rows against a reference result in DuckDB. The proposed base is `Qwen/Qwen2.5-Coder-0.5B-Instruct`.
+A learning project for distilling a strong teacher into a 0.5B–0.8B text-to-SQL specialist that runs in a browser. Train concise direct SQL outputs, improve weak operations with verified teacher examples, and optimize 4-bit WebGPU inference. The proposed student is Qwen2.5-Coder-0.5B-Instruct.
+
+The target is ≥90% first-try execution accuracy on the defined clean and legacy tasks, a clean score within three percentage points of the teacher, and warm median latency ≤2 seconds with p95 ≤3 seconds on the reference device. These are requirements awaiting measurements. [Technical specification](docs/specs/distilled-sql-specialist.md)
 
 ## MVP plan
 
-1. **Verify queries and pilot the data.** Build an eight-table fixture and check the scorer against hand-reviewed SQL. Measure how many teacher-generated pairs pass review before scaling to 700–800 accepted pairs. Freeze a clean test set and a set with legacy table and column names.
-2. **Measure the training gains.** Compare the base model, supervised fine-tuning (SFT), and GRPO on the same tasks. Use held-out execution accuracy as the primary metric. Run generated SQL in an isolated, read-only DuckDB worker and keep reference answers in a separate scorer. Log validation accuracy, reward, throughput, and GPU time.
-3. **Check the browser build.** Export the model to 4-bit and run inference with WebGPU and SQL with DuckDB-WASM. Measure how much accuracy the quantized model retains, verify browser results against Python DuckDB, and record cold startup and warm p95 response times.
+1. Distill verified teacher answers. Pilot 50 proposals, validate SQL in an isolated worker and freeze independent tests. Start with 500 training examples and add verified examples for weak operations when validation justifies it.
+2. Preserve accuracy with short outputs. Use response-only LoRA SFT and error-focused distillation. Test GRPO when SFT provides usable reward variation. Compare teacher and student predictions against a private trusted scorer.
+3. Optimize browser delivery. Profile prefill, decode, caches and GPU transfers, export 4-bit weights, and execute generated SQL with DuckDB-WASM. Require quality and latency to pass together on the final browser build.
 
 ## Status
 
-The SQL MVP is at the planning stage. The initial target is two weeks and under US$20 in GPU compute. The checklist defines the evidence needed for each stage, and the resource record lists the hardware, software, and costs to track. [Evaluation checklist](docs/sql-slm-mvp-checklist.md) · [Resource record](docs/sql-slm-mvp-resources.md)
+The first local checks passed on the synthetic database. All 20 fixed queries returned the same rows in Python DuckDB and Chromium DuckDB-WASM. A Linux isolation probe also passed. The next step is to validate the scorer and review 50 teacher proposals. Model accuracy, training cost and browser inference remain unmeasured.
 
-The earlier hotel experiment and Macau business research are documented in the project history, which links to the existing Python training and evaluation harness. [Project history](HISTORY.md)
+The initial investigation targets two weeks and under US$20 in GPU compute. [Evaluation checklist](docs/sql-slm-mvp-checklist.md) · [Resources and reproduction steps](docs/sql-slm-mvp-resources.md) · [Raw measurements](docs/sql-slm-mvp-smoke.json) · [Experiment plan](EXPERIMENTS.md)
+
+The earlier hotel experiment and Macau business research are documented in the project history, which links to the existing Python harness. [Project history](HISTORY.md)
