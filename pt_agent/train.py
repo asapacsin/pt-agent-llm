@@ -12,7 +12,7 @@ from typing import Any
 from .agent_env import ToolEnvironment
 from .config import rooted
 from .data import TOOL, TOOL_NAME, read_jsonl
-from .model import disable_dropout, encode_prompt, encode_target, load_model, require_ml, seed_everything
+from .model import disable_dropout, encode_prompt, encode_target, load_model, prompt_messages, require_ml, seed_everything
 from .rewardd import RewardBroker
 from .sandbox import Sandbox, sweep_stale
 from .scoring import graded_reward, parse_generated, score_prediction
@@ -270,20 +270,22 @@ def train_grpo(config: dict, *, output_name: str = "grpo", force_cpu: bool = Fal
     try:
         for (index,) in trainer.batches():
             row = rows[index]
-            prompt = list(encode_prompt(tokenizer, row))
             model.eval()
             if agentic:
-                completions, decoded, tmask, stats = _agent_rollout(
+                prompt = _render(tokenizer, prompt_messages(row))
+                completions, decoded, answers, tmask, stats = _agent_rollout(
                     model, tokenizer, row, prompt, samples, max_new, temperature, eos_id, pad_id, config, trainer.output)
                 tool_log = stats["tools"]
                 isolation = isolation or stats["isolation"]
             else:
+                prompt = list(encode_prompt(tokenizer, row))
                 completions, decoded = _single_turn_rollout(
                     model, tokenizer, prompt, samples, max_new, temperature, eos_id, pad_id)
                 tmask, tool_log, stats = None, [], {"calls": 0, "refusals": 0, "truncated": sum(eos_id not in completion for completion in completions)}
+                answers = decoded
             if any(len(prompt) + len(completion) > int(cfg["max_length"]) for completion in completions):
                 raise ValueError(f"{row['id']}: rollout exceeds max_length; reduce max_new_tokens or tool steps")
-            parsed = [parse_generated(text) for text in decoded]
+            parsed = [parse_generated(answer) for answer in answers]
             if broker is None:
                 passed = [bool(score_prediction(prediction, row)["pass"]) for prediction in parsed]
                 rewards = [graded_reward(prediction, row) for prediction in parsed] if reward_mode == "graded" else [float(ok) for ok in passed]
@@ -359,11 +361,9 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
                   temperature: float, eos_id: int, pad_id: int, config: dict, run_dir: Path):
     """Multi-turn rollout where every tool call runs inside its own sandbox.
 
-    Returns (completions, decoded, trainable_masks, stats). A completion is the whole
-    continuation the model conditions on, template glue and observation tokens included, so
-    the sequence scored in the gradient pass is a real conversation. `trainable_masks` is 1 on
-    assistant tokens and 0 elsewhere, which is what keeps tool output out of the policy
-    gradient while still feeding it back as context.
+    A completion includes every turn and observation, so the gradient pass sees the full
+    conversation. Its mask excludes template and observation tokens from the policy gradient.
+    The decoded transcript is for the rollout log, and only the final assistant answer is scored.
     """
     sandbox_cfg = config.get("sandbox") or {}
     limit = int(sandbox_cfg.get("max_tool_steps", 4))
@@ -371,29 +371,34 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
     base = prompt_messages(row)
     completions: list[list[int]] = []
     decoded: list[str] = []
+    answers: list[str] = []
     masks: list[list[int]] = []
     tools_used: list[dict[str, Any]] = []
     isolation: dict[str, Any] | None = None
     calls = refusals = truncated = 0
     for _ in range(samples):
         history = list(base)
-        ids = _render(tokenizer, history, base, prompt)
-        tail = [0] * (len(ids) - len(prompt))
+        ids = list(prompt)
+        tail: list[int] = []
         entry = {"turns": 0, "tools": []}
         raw: list[int] = []
+        answer = ""
         with Sandbox.open(config, run_dir=run_dir) as sandbox:
             env = ToolEnvironment(sandbox, max_observation_chars=max_chars)
             for step in range(limit + 1):
                 raw = _generate(model, tokenizer, ids, max_new, temperature, pad_id, eos_id)
                 if not raw:
+                    answer = ""
                     break
                 output = trim_completion(raw, eos_id)
-                text = tokenizer.decode(output, skip_special_tokens=False)
+                # The template adds the assistant turn terminator when it renders the history.
+                content = output[:-1] if output[-1] == eos_id else output
+                answer = tokenizer.decode(content, skip_special_tokens=False)
                 entry["turns"] += 1
                 ids += output
                 tail += [1] * len(output)
-                history = history + [{"role": "assistant", "content": text}]
-                call = _first_call(text)
+                history.append({"role": "assistant", "content": answer})
+                call = _first_call(answer)
                 # search_hotel is the answer, not a tool to run: the episode ends there and the
                 # call is scored by the daemon against the hidden case.
                 if call is None or call["name"] == TOOL_NAME or step == limit:
@@ -405,49 +410,33 @@ def _agent_rollout(model, tokenizer, row: dict, prompt: list[int], samples: int,
                 entry["tools"].append({"tool": observation["tool"], "ok": observation["ok"],
                                       "reason": observation.get("reason", "ok"), "output": observation["output"][:500]})
                 rendered = env.render(observation)[:max_chars]
-                history = history + [{"role": "user", "content": rendered}]
-                closed = _render(tokenizer, history, base, prompt, generation_prompt=False)
-                if closed[:len(ids)] != ids:
+                history.append({"role": "user", "content": rendered})
+                opener = _render(tokenizer, history)
+                if opener[:len(ids)] != ids:
                     raise ValueError(
                         "chat template did not reproduce the rollout prefix, so trainable spans "
                         "cannot be aligned; refusing to train on a possibly mislabelled sequence")
-                tail += [0] * (len(closed) - len(ids))
-                ids = closed
-                opener = _render(tokenizer, history, base, prompt)
-                tail += [0] * (len(opener) - len(closed))
+                tail += [0] * (len(opener) - len(ids))
                 ids = opener
-        if not ids:
+        if not tail:
             raise ValueError(f"{row['id']}: agentic rollout produced no tokens")
         if isolation is None:
             isolation = sandbox.describe()  # Same policy for every sample; recorded once for the run.
         completions.append(ids[len(prompt):])
         masks.append(tail)
         decoded.append(tokenizer.decode(ids[len(prompt):], skip_special_tokens=False))
+        answers.append(answer)
         if raw and eos_id not in raw:
             truncated += 1
         tools_used.append(entry)
-    return completions, decoded, masks, {"calls": calls, "refusals": refusals, "truncated": truncated,
-                                         "tools": tools_used, "isolation": isolation}
+    stats = {"calls": calls, "refusals": refusals, "truncated": truncated,
+             "tools": tools_used, "isolation": isolation}
+    return completions, decoded, answers, masks, stats
 
 
-def prompt_messages(row: dict) -> list[dict[str, str]]:
-    from .data import system_prompt
-    return [{"role": "system", "content": system_prompt(row["reference_date"])}, {"role": "user", "content": row["user"]}]
-
-
-def _render(tokenizer, history: list[dict[str, str]], base: list[dict[str, str]], prompt: list[int],
-           *, generation_prompt: bool = True) -> list[int]:
-    """Re-encode the conversation so tool turns carry real template glue, not invented glue.
-
-    The first prompt comes from `encode_prompt`, which already fixed the tool list and the
-    generation opener; the opening render is checked against it so the tool set cannot drift
-    mid-rollout.
-    """
-    ids = [int(token) for token in tokenizer.apply_chat_template(
-        history, tools=[TOOL, *AGENT_TOOLS], tokenize=True, add_generation_prompt=generation_prompt)]
-    if generation_prompt and len(history) == len(base) and ids[:len(prompt)] != list(prompt):
-        raise ValueError("chat template re-render disagrees with the rollout prompt")
-    return ids
+def _render(tokenizer, history: list[dict[str, str]]) -> list[int]:
+    return list(tokenizer.apply_chat_template(
+        history, tools=[TOOL, *AGENT_TOOLS], tokenize=True, add_generation_prompt=True))
 
 
 def _generate(model, tokenizer, ids: list[int], max_new: int, temperature: float, pad_id: int, eos_id: int) -> list[int]:

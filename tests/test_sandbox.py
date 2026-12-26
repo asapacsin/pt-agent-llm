@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from pt_agent import agent_env, rewardd, sandbox as sb
 from pt_agent.data import pilot_rows
@@ -119,6 +120,31 @@ class ArgvTests(unittest.TestCase):
         self.assertEqual(("/usr/bin", "/bin"), self.policy.mount_links[0])
         index = self.argv.index("--symlink")
         self.assertEqual(["/usr/bin", "/bin"], self.argv[index + 1:index + 3])
+
+    def test_mount_policy_allows_the_setup_venv_and_excludes_protected_trees(self):
+        protected = self.root / "protected"
+        checkout = protected / "checkout"
+        venv = checkout / ".venv"
+        outputs = checkout / "outputs"
+        venv.mkdir(parents=True)
+        outputs.mkdir()
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        interpreter = runtime / "python"
+        interpreter.touch()
+        mounts = (str(runtime), str(venv))
+        with mock.patch.object(sb.sys, "prefix", str(venv)):
+            make_policy(self.root, interpreter=str(interpreter), read_only_mounts=mounts,
+                        forbidden=(checkout, outputs)).validate()
+            for source in (protected, checkout, outputs):
+                with self.subTest(source=source), self.assertRaises(sb.SandboxUnavailable):
+                    make_policy(self.root, interpreter=str(interpreter), read_only_mounts=(*mounts, str(source)),
+                                forbidden=(checkout, outputs)).validate()
+            settings = outputs / "settings"
+            settings.touch()
+            with self.assertRaises(sb.SandboxUnavailable):
+                make_policy(self.root, interpreter=str(interpreter), read_only_mounts=mounts,
+                            etc_files=(str(settings),), forbidden=(checkout, outputs)).validate()
 
     def test_resolve_contains_the_supervisor_but_allows_plain_paths(self):
         sandbox = sb.Sandbox(policy=self.policy, rollout_id="rollout-test")

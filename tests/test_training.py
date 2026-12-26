@@ -15,6 +15,7 @@ from unittest import mock
 
 from pt_agent import cli, model as model_module, train
 from pt_agent.data import pilot_rows, write_jsonl
+from pt_agent.scoring import parse_generated, score_prediction
 from pt_agent.train import trim_completion
 from pt_agent.trainer import Trainer
 
@@ -30,6 +31,47 @@ class TrimTests(unittest.TestCase):
         self.assertEqual([EOS], trim_completion([EOS, PAD, PAD], EOS))
         # Padding with the EOS token must still leave exactly one EOS.
         self.assertEqual([5, EOS], trim_completion([5, EOS, EOS, EOS], EOS))
+
+
+class AgenticRolloutTests(unittest.TestCase):
+    def test_only_the_final_answer_is_scored_after_a_tool_observation(self):
+        class Tokenizer:
+            def apply_chat_template(self, messages, *, tools, tokenize, add_generation_prompt):
+                tool_names = ",".join(tool["function"]["name"] for tool in tools)
+                history = "".join(
+                    f"<{message['role']}>{message['content']}{chr(EOS)}\n" for message in messages
+                )
+                opener = "<assistant>" if add_generation_prompt else ""
+                return list(map(ord, tool_names + "\n" + history + opener))
+
+            def decode(self, ids, *, skip_special_tokens):
+                return "".join(map(chr, ids))
+
+        row = next(row for row in pilot_rows("eval/cases.csv") if row["expected_action"] == "call")
+        tool_call = '<tool_call>{"name":"list_files","arguments":{}}</tool_call>'
+        target = json.dumps({"name": "search_hotel", "arguments": row["expected_call"]})
+        final_call = f"<tool_call>{target}</tool_call>"
+        generated = [list(map(ord, text)) + [EOS] for text in (tool_call, final_call)]
+        tokenizer = Tokenizer()
+        sandbox = mock.MagicMock()
+        sandbox.__enter__.return_value = sandbox
+        sandbox.list_files.return_value = ["notes.txt"]
+        prompt = train._render(tokenizer, model_module.prompt_messages(row))
+        self.assertIn("search_hotel", tokenizer.decode(prompt, skip_special_tokens=False))
+        self.assertIn("list_files", tokenizer.decode(prompt, skip_special_tokens=False))
+
+        with (mock.patch.object(train.Sandbox, "open", return_value=sandbox),
+              mock.patch.object(train, "_generate", side_effect=generated)):
+            completions, transcripts, answers, masks, stats = train._agent_rollout(
+                None, tokenizer, row, prompt, 1, 256, 1.0, EOS, PAD, {}, Path("unused")
+            )
+
+        self.assertEqual(1, stats["calls"])
+        self.assertIn("notes.txt", transcripts[0])
+        self.assertEqual([final_call], answers)
+        self.assertTrue(score_prediction(parse_generated(answers[0]), row)["pass"])
+        self.assertEqual(len(completions[0]), len(masks[0]))
+        self.assertEqual(sum(map(len, generated)), sum(masks[0]))
 
 
 @unittest.skipUnless(HAS_ML, "requires the train extra")

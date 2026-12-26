@@ -120,7 +120,9 @@ class SandboxPolicy:
         if os.name != "posix" or not sys.platform.startswith("linux"):
             raise SandboxUnavailable(f"bwrap found but {sys.platform} has no Linux user namespaces")
         repo_root = Path(config.get("_root", Path.cwd())).resolve()
-        mounts, links, interpreter, shell = runtime_mounts(tuple(sandbox.get("runtime_mounts") or ()))
+        extra_mounts = _configured_paths(sandbox.get("runtime_mounts") or ())
+        etc_files = _configured_paths(sandbox.get("etc_files") or ())
+        mounts, links, interpreter, shell = runtime_mounts(extra_mounts)
         return cls(
             workspace=workspace,
             run_dir=Path(run_dir),
@@ -129,7 +131,7 @@ class SandboxPolicy:
             bash=shell,
             read_only_mounts=mounts,
             mount_links=links,
-            etc_files=tuple(sandbox.get("etc_files") or ()),
+            etc_files=etc_files,
             network=bool(sandbox.get("network", False)),
             limits=Limits.from_config(sandbox),
             forbidden=(repo_root, Path(run_dir).resolve().parent),
@@ -142,22 +144,39 @@ class SandboxPolicy:
                 raise SandboxUnavailable(f"workspace path contains a symlink: {candidate}")
         home = Path.home().resolve()
         venv = Path(sys.prefix).resolve()
-        for mount in self.read_only_mounts:
+        active_venv = venv != Path(sys.base_prefix).resolve()
+        repo = self.forbidden[0] if self.forbidden else None
+        for mount in (*self.read_only_mounts, *self.etc_files):
             source = Path(mount)
             if not source.exists():
                 continue
             real = source.resolve()
-            if real == source and real.is_dir():
-                continue
-            # Only the interpreter's own tree may sit inside the home directory; binding
-            # home itself would hand the child ~/.gitconfig and the credential store.
-            if _within(real, home) and real != venv and not _within(real, venv):
-                raise SandboxUnavailable(f"runtime mount {mount} resolves inside the home directory: {real}")
+            if mount in self.etc_files and not real.is_file():
+                raise SandboxUnavailable(f"expected a regular file for an /etc mount: {mount}")
+            # The setup script creates an editable environment inside the checkout. Allow its
+            # files, while keeping ancestors and the run directory outside the child.
+            venv_mount = active_venv and mount not in self.etc_files and _within(real, venv)
+            contained_home_venv = venv_mount and venv != home and _within(venv, home)
+            if _overlaps(real, home) and not contained_home_venv:
+                raise SandboxUnavailable(f"refusing to expose {mount}, which overlaps the home directory")
             for blocked in self.forbidden:
-                if _within(real, blocked) or _within(blocked, real):
+                contained_repo_venv = blocked == repo and venv_mount and venv != repo and _within(venv, blocked)
+                if _overlaps(real, blocked) and not contained_repo_venv:
                     raise SandboxUnavailable(f"refusing to expose {mount} (resolves to {real}), which overlaps {blocked}")
-        if not _within(Path(self.interpreter), home) and not any(_within(Path(self.interpreter), Path(m)) for m in self.read_only_mounts):
+        if not any(_within(Path(self.interpreter), Path(m)) for m in self.read_only_mounts):
             raise SandboxUnavailable(f"interpreter {self.interpreter} is not covered by any read-only mount")
+
+
+def _configured_paths(entries: Sequence[str]) -> tuple[str, ...]:
+    paths = tuple(Path(entry).absolute() for entry in entries)
+    for path in paths:
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            raise SandboxUnavailable(f"configured mount contains a symlink: {path}")
+    return tuple(str(path) for path in paths)
+
+
+def _overlaps(first: Path, second: Path) -> bool:
+    return _within(first, second) or _within(second, first)
 
 
 def _within(candidate: Path, parent: Path) -> bool:
