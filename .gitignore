@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+*.egg-info/
+build/
 data/train.jsonl
 data/validation.jsonl
 data/test.jsonl
@@ -10,3 +12,6 @@ data/pilot.jsonl
 outputs/
 *.safetensors
 *.bin
+# Written by scripts/setup_sandbox.sh (--demo output, --enable backup).
+configs/sandbox-smoke.yaml
+configs/*.bak

@@ -1,0 +1,48 @@
+name: sandbox-tests
+
+# The isolation layer has no unsandboxed fallback, so the escape probes exist only on Linux
+# with bubblewrap. Without this job nothing in the repository proves containment: every other
+# runner skips them, and a green run that skipped them says nothing about the sandbox.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bwrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Provision the sandbox
+        # The same script an operator runs on their own machine, so the provisioning path is
+        # exercised here instead of duplicated: install bubblewrap, repair the kernel setting
+        # Ubuntu 24.04 applies to unprivileged user namespaces (only when the namespace probe
+        # actually fails), install the train and dev extras from the CPU torch index, build the
+        # pilot data, then open a real sandbox and assert the reward function is unreachable.
+        # --demo is included so the smoke-config generator and its "GRPO needs an SFT adapter
+        # first" check run on Linux too; without --run it writes a config and reports, and exits 0.
+        run: bash scripts/setup_sandbox.sh --install --python --preflight --demo --cpu-torch --system-python --persist --yes
+
+      - name: Run the suite and refuse a skipped one
+        # The same gate an operator runs locally, so the skip/red logic lives in one place instead
+        # of a second copy here that can drift. Inside, the suite runs under `pipefail`: without it a
+        # pipeline reports tee's status, which is how a CI job once certified a red containment suite
+        # as green. The step then fails when the escape probes were skipped, when pytest wrote no
+        # summary line (a crash before the end of the suite), or when that summary reports a failure
+        # or an error — the suite is also green on a host that cannot isolate anything, which is the
+        # result that must never be read as verification.
+        run: bash scripts/setup_sandbox.sh --verify --system-python --yes

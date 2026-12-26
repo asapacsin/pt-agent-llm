@@ -15,6 +15,7 @@ from unittest import mock
 
 from pt_agent import cli, model as model_module, train
 from pt_agent.data import pilot_rows, write_jsonl
+from pt_agent.scoring import parse_generated, score_prediction
 from pt_agent.train import trim_completion
 from pt_agent.trainer import Trainer
 
@@ -30,6 +31,47 @@ class TrimTests(unittest.TestCase):
         self.assertEqual([EOS], trim_completion([EOS, PAD, PAD], EOS))
         # Padding with the EOS token must still leave exactly one EOS.
         self.assertEqual([5, EOS], trim_completion([5, EOS, EOS, EOS], EOS))
+
+
+class AgenticRolloutTests(unittest.TestCase):
+    def test_only_the_final_answer_is_scored_after_a_tool_observation(self):
+        class Tokenizer:
+            def apply_chat_template(self, messages, *, tools, tokenize, add_generation_prompt):
+                tool_names = ",".join(tool["function"]["name"] for tool in tools)
+                history = "".join(
+                    f"<{message['role']}>{message['content']}{chr(EOS)}\n" for message in messages
+                )
+                opener = "<assistant>" if add_generation_prompt else ""
+                return list(map(ord, tool_names + "\n" + history + opener))
+
+            def decode(self, ids, *, skip_special_tokens):
+                return "".join(map(chr, ids))
+
+        row = next(row for row in pilot_rows("eval/cases.csv") if row["expected_action"] == "call")
+        tool_call = '<tool_call>{"name":"list_files","arguments":{}}</tool_call>'
+        target = json.dumps({"name": "search_hotel", "arguments": row["expected_call"]})
+        final_call = f"<tool_call>{target}</tool_call>"
+        generated = [list(map(ord, text)) + [EOS] for text in (tool_call, final_call)]
+        tokenizer = Tokenizer()
+        sandbox = mock.MagicMock()
+        sandbox.__enter__.return_value = sandbox
+        sandbox.list_files.return_value = ["notes.txt"]
+        prompt = train._render(tokenizer, model_module.prompt_messages(row))
+        self.assertIn("search_hotel", tokenizer.decode(prompt, skip_special_tokens=False))
+        self.assertIn("list_files", tokenizer.decode(prompt, skip_special_tokens=False))
+
+        with (mock.patch.object(train.Sandbox, "open", return_value=sandbox),
+              mock.patch.object(train, "_generate", side_effect=generated)):
+            completions, transcripts, answers, masks, stats = train._agent_rollout(
+                None, tokenizer, row, prompt, 1, 256, 1.0, EOS, PAD, {}, Path("unused")
+            )
+
+        self.assertEqual(1, stats["calls"])
+        self.assertIn("notes.txt", transcripts[0])
+        self.assertEqual([final_call], answers)
+        self.assertTrue(score_prediction(parse_generated(answers[0]), row)["pass"])
+        self.assertEqual(len(completions[0]), len(masks[0]))
+        self.assertEqual(sum(map(len, generated)), sum(masks[0]))
 
 
 @unittest.skipUnless(HAS_ML, "requires the train extra")
@@ -103,6 +145,23 @@ class TrainingTests(unittest.TestCase):
             expected = logits.log_softmax(-1).gather(-1, torch.tensor(completion).unsqueeze(-1)).squeeze(-1)
             torch.testing.assert_close(row[:len(completion)], expected, atol=1e-5, rtol=0)
 
+    def test_a_trainable_mask_keeps_tool_output_out_of_the_gradient(self):
+        # An agentic completion contains observation tokens the policy never produced. Masking
+        # them is what stops the model being credited for the sandbox's output, so the mask must
+        # actually reach the loss rather than be carried alongside it.
+        torch, model = self.torch, self.load()
+        completions = [[6, 7, 8, EOS], [9, 10, EOS]]
+        masks = [[1, 0, 0, 1], [1, 1, 1]]
+        logps, mask = train.completion_logprobs(model, PROMPT, completions, PAD, masks)
+        self.assertEqual([2, 3], mask.sum(-1).int().tolist())
+        self.assertEqual(0.0, logps[0][1:3].abs().sum().item())
+        self.assertGreater(train.completion_logprobs(model, PROMPT, completions, PAD)[0][0][1:3].abs().sum().item(), 0)
+        train.grpo_loss(logps, mask, torch.tensor([1.0, -1.0])).backward()
+        self.assertTrue(self.grads(model))
+        for attempt in ([[1, 0], [1, 1, 1]], [[1, 2, 0, 1], [1, 1, 1]], [[1, 0, 0, 1]]):
+            with self.subTest(mask=attempt), self.assertRaises(ValueError):
+                train.completion_logprobs(model, PROMPT, completions, PAD, attempt)
+
     def test_grpo_loss_averages_tokens_then_completions(self):
         torch = self.torch
         logps = torch.tensor([[-1.0, -3.0], [-4.0, 0.0]])
@@ -131,11 +190,12 @@ class TrainingTests(unittest.TestCase):
     def test_grpo_never_trains_past_eos(self):
         scored, original = [], train.completion_logprobs
 
-        def spy(model, prompt, completions, pad_id):
+        def spy(model, prompt, completions, pad_id, masks=None):
             if self.torch.is_grad_enabled():  # Skip the frozen-reference pass.
                 self.assertTrue(model.training, "checkpointing only runs in training mode")
                 scored.extend(completions)
-            return original(model, prompt, completions, pad_id)
+                self.assertIsNone(masks, "a single-turn rollout has no trainable mask to pass")
+            return original(model, prompt, completions, pad_id, masks)
 
         outcomes = iter([True, False] * 24)  # Every group is mixed, so none is skipped.
         with mock.patch.object(train, "completion_logprobs", spy), \
@@ -280,9 +340,11 @@ class TrainingTests(unittest.TestCase):
             self.run_method("sft", "refuse", resume=True, learning_rate=0.5)
         self.run_method("sft", "refuse", resume=True, logging_steps=3)  # Output settings may change.
         data = self.root / "data/train.jsonl"
-        original = data.read_text()
-        self.addCleanup(data.write_text, original)
-        data.write_text("".join(original.splitlines(keepends=True)[:-1]))
+        # Explicit utf-8: the fixtures hold Portuguese and zh-TW text, and a cp950 or cp1252
+        # locale on Windows would fail to read them back.
+        original = data.read_text(encoding="utf-8")
+        self.addCleanup(lambda: data.write_text(original, encoding="utf-8"))
+        data.write_text("".join(original.splitlines(keepends=True)[:-1]), encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "changed since it was saved: dataset$"):
             self.run_method("sft", "refuse", resume=True)
 

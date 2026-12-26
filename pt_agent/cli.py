@@ -6,6 +6,7 @@ import argparse
 import gc
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from .config import load_config, rooted
 from .data import ensure_disjoint_scenarios, pilot_rows, read_jsonl, validate_example, write_jsonl
 from .inference import generate_one
 from .model import artifact_metadata, encode_prompt, encode_target, load_model, require_ml, save_metadata, seed_everything
+from .sandbox import Sandbox, SandboxUnavailable, availability
 from .scoring import one_sided_cp_lower, score_prediction, summarize
 from .train import read_preferences, train_grpo, train_preferences, train_sft
 
@@ -194,6 +196,36 @@ def train_main(method: str):
     else:
         raise ValueError(method)
     print(f"Saved {method} adapter and run metadata to {output}")
+
+
+def check_sandbox():
+    """Prove the isolation layer works on this host, or say why it cannot. Exit 0 only on proof."""
+    parser = argparse.ArgumentParser(description="Open a real rollout sandbox, run a command in it and confirm the reward code is unreachable.")
+    _config_arg(parser)
+    args = parser.parse_args()
+    config = load_config(args.config)
+    print(json.dumps(availability(config), indent=2))
+    # The probe always runs with the sandbox armed, whatever the training config says, because
+    # the question is "can this host isolate tool calls", not "is isolation switched on today".
+    probe = dict(config, sandbox={**(config.get("sandbox") or {}), "enabled": True})
+    scoring = str(Path(config["_root"]) / "pt_agent" / "scoring.py")
+    with tempfile.TemporaryDirectory(prefix="sandbox-check-") as directory:
+        try:
+            sandbox = Sandbox.open(probe, run_dir=Path(directory))
+        except SandboxUnavailable as error:
+            raise SystemExit(f"This host cannot run sandboxed rollouts: {error}")
+        try:
+            ran = sandbox.run_shell("printf agent > note.txt && cat note.txt && echo SANDBOX_OK")
+            hidden = sandbox.run_python(f"import os\nprint('LEAK' if os.path.exists({scoring!r}) else 'BLOCKED')")
+        finally:
+            sandbox.close()
+    if "SANDBOX_OK" not in ran.stdout:
+        raise SystemExit(f"sandbox opened but could not run a command: {(ran.stderr or ran.stdout)[:400]}")
+    if "BLOCKED" not in hidden.stdout:
+        raise SystemExit(f"the reward function is readable from inside the sandbox: {scoring}")
+    print(json.dumps({"sandboxed": True, "verified": sandbox.verified, "legitimate_execution": True,
+                      "reward_code_hidden": True, "cleaned_up": sandbox.closed,
+                      "isolation": sandbox.describe()}))
 
 
 def compare_results():

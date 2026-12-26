@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sandboxed rollouts · pt-agent-llm</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f5f4f0;
+      --paper: #fffefa;
+      --ink: #1c2623;
+      --muted: #505c55;
+      --line: #d8dcd3;
+      --trainer: #2d4d73;
+      --trainer-bg: #edf3fa;
+      --reward: #265b47;
+      --reward-bg: #e7f2e9;
+      --sandbox: #843f27;
+      --sandbox-bg: #fcf1e8;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      --serif: Georgia, "Times New Roman", serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font: 1rem/1.6 system-ui, sans-serif;
+    }
+    a { color: var(--reward); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible { outline: 3px solid var(--trainer); outline-offset: 4px; }
+    code { font: .91em var(--mono); }
+    h1, h2, h3, p, figure { margin: 0; }
+    [hidden] { display: none !important; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .shell { width: min(100% - 2.5rem, 70rem); margin-inline: auto; }
+    .masthead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .5rem 1rem;
+      padding-block: 1rem;
+      border-bottom: 1px solid var(--line);
+      font-size: .875rem;
+    }
+    .project { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem; }
+    .project a { color: var(--ink); font-weight: 700; text-decoration: none; }
+    .project span { color: var(--muted); }
+    .spec-link { font-weight: 650; }
+    .intro { padding-block: clamp(2.5rem, 6vw, 4.5rem) 2.5rem; }
+    h1 {
+      font: 400 clamp(2.65rem, 7vw, 5.25rem)/1 var(--serif);
+      letter-spacing: -.055em;
+    }
+    .intro p {
+      max-width: 65ch;
+      margin-top: 1rem;
+      color: var(--muted);
+      font-size: clamp(1rem, 2vw, 1.125rem);
+    }
+
+    .section { margin-bottom: 2.25rem; }
+    .section-heading { margin-bottom: .85rem; }
+    h2 { font: 400 clamp(1.65rem, 3vw, 2.15rem)/1.2 var(--serif); letter-spacing: -.025em; }
+    .section-heading p { margin-top: .25rem; color: var(--muted); font-size: .9rem; }
+    .surface { background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; }
+    .handoff {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(8rem, .5fr) minmax(0, 1fr);
+      align-items: center;
+      padding: clamp(.85rem, 2vw, 1.25rem);
+    }
+    .handoff-stage {
+      align-self: stretch;
+      padding: .7rem .85rem;
+      border-radius: .6rem;
+      background: var(--trainer-bg);
+    }
+    .handoff-stage h3 { font-size: 1rem; }
+    .handoff-stage p { margin-top: .25rem; color: var(--muted); font-size: .85rem; }
+    .handoff-stage a { color: var(--trainer); }
+    .handoff .flow { gap: .3rem; }
+    .handoff .flow code { color: var(--trainer); }
+    .graph {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(7.75rem, .53fr) minmax(0, 1.4fr);
+      grid-template-areas:
+        "trainer execution sandbox"
+        "scoring . sandbox"
+        "reward . sandbox";
+      align-items: center;
+      padding: clamp(.9rem, 3vw, 2rem);
+    }
+
+    .trainer { grid-area: trainer; --accent: var(--trainer); --tint: var(--trainer-bg); }
+    .reward { grid-area: reward; --accent: var(--reward); --tint: var(--reward-bg); }
+    .sandbox { grid-area: sandbox; --accent: var(--sandbox); align-self: start; }
+    .sandbox-boundary {
+      padding: .45rem;
+      border: 1px dashed var(--sandbox);
+      border-radius: .85rem;
+      background: var(--sandbox-bg);
+    }
+    .node {
+      position: relative;
+      display: block;
+      padding: .85rem 2rem .85rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--paper);
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .node:hover, .node[aria-current="true"] { border-color: var(--accent); }
+    .node[aria-current="true"] { box-shadow: inset 3px 0 var(--accent); }
+    .node::after {
+      content: "";
+      position: absolute;
+      top: 1rem;
+      right: 1rem;
+      width: .42rem;
+      height: .42rem;
+      border: solid var(--accent);
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(-45deg);
+    }
+    .trainer, .reward { background: var(--tint); }
+    .node-label {
+      display: block;
+      color: var(--accent);
+      font: 700 .7rem/1.35 var(--mono);
+      letter-spacing: .035em;
+      text-transform: uppercase;
+    }
+    .node-title { display: block; margin-top: .2rem; font-size: 1.22rem; font-weight: 700; line-height: 1.25; }
+    .node-copy { display: block; margin-top: .4rem; color: var(--muted); font-size: .85rem; line-height: 1.45; }
+    .workspace {
+      display: block;
+      margin-top: .7rem;
+      padding: .45rem .65rem;
+      border-left: 2px solid var(--sandbox);
+      background: var(--sandbox-bg);
+      font-size: .8rem;
+    }
+    .workspace code { font-weight: 700; }
+    .boundary-notes { display: grid; gap: .5rem; margin-top: .65rem; }
+    .boundary-notes .node { padding-block: .55rem; }
+    .boundary-notes .node-title { margin-top: 0; color: var(--accent); font-size: .875rem; }
+    .boundary-notes .node-copy { margin-top: .15rem; font-size: .79rem; }
+
+    .execution { grid-area: execution; display: grid; gap: .65rem; }
+    .mobile-scoring-label { display: none; }
+    .scoring {
+      grid-area: scoring;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      min-height: 5.25rem;
+    }
+    .flow {
+      display: flex;
+      align-items: center;
+      gap: .15rem;
+      flex-direction: column;
+      justify-content: center;
+      text-align: center;
+      color: var(--muted);
+      font: 650 .72rem/1.3 system-ui, sans-serif;
+    }
+    .scoring .flow {
+      gap: .5rem;
+      flex-direction: row;
+      text-align: left;
+      padding-inline: .4rem;
+    }
+    .arrow {
+      position: relative;
+      display: block;
+      width: calc(100% - .4rem);
+      height: 1px;
+      background: currentColor;
+      color: var(--trainer);
+    }
+    .arrow::after {
+      content: "";
+      position: absolute;
+      top: -.22rem;
+      right: 0;
+      width: .4rem;
+      height: .4rem;
+      border: solid currentColor;
+      border-width: 1px 1px 0 0;
+      transform: rotate(45deg);
+    }
+    .arrow.back { transform: rotate(180deg); }
+    .scoring .arrow { color: var(--reward); width: 1px; height: 100%; flex: 0 0 1px; }
+    .scoring .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
+
+    .details { border-top: 1px solid var(--line); background: #eff2eb; border-radius: 0 0 1rem 1rem; }
+    .detail {
+      display: grid;
+      grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);
+      align-items: start;
+      gap: .35rem 1.25rem;
+      padding: 1rem clamp(.9rem, 3vw, 2rem);
+    }
+    .detail:not([hidden]) ~ .detail:not([hidden]) { border-top: 1px solid var(--line); }
+    .detail h3 { font-size: .95rem; }
+    .detail p { color: var(--muted); font-size: .875rem; }
+    .source { display: inline-block; margin-top: .15rem; font-size: .8rem; }
+
+    .lifecycle {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      counter-reset: stage;
+    }
+    .lifecycle li {
+      counter-increment: stage;
+      min-width: 0;
+      padding: .9rem 1rem 1rem;
+    }
+    .lifecycle li + li { border-left: 1px solid var(--line); }
+    .lifecycle li::before {
+      content: counter(stage, decimal-leading-zero);
+      display: block;
+      color: var(--reward);
+      font: 700 .75rem/1.5 var(--mono);
+    }
+    .lifecycle strong { display: block; margin-top: .35rem; font-size: .875rem; }
+    .lifecycle p { margin-top: .2rem; color: var(--muted); font-size: .8rem; }
+
+    .access { width: 100%; border-collapse: collapse; text-align: left; font-size: .85rem; }
+    .access th, .access td { padding: .65rem clamp(.65rem, 2vw, 1.25rem); }
+    .access thead th { color: var(--muted); }
+    .access thead th:nth-child(2) { color: var(--trainer); }
+    .access thead th:nth-child(3) { color: var(--reward); }
+    .access thead th:nth-child(4) { color: var(--sandbox); }
+    .access tbody tr { border-top: 1px solid var(--line); }
+    .access tbody td:last-child { background: var(--sandbox-bg); color: var(--sandbox); }
+    .access tbody tr:last-child td:last-child { border-radius: 0 0 1rem 0; }
+    .note { margin-top: .65rem; color: var(--muted); font-size: .8rem; }
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .25rem 1rem;
+      border-top: 1px solid var(--line);
+      padding-block: 1rem 2.25rem;
+      color: var(--muted);
+      font-size: .82rem;
+    }
+
+    @media (max-width: 52rem) {
+      .lifecycle { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .lifecycle li:nth-child(4) { border-left: 0; }
+      .lifecycle li:nth-child(n + 4) { border-top: 1px solid var(--line); }
+    }
+
+    @media (max-width: 44rem) {
+      .shell { width: min(100% - 1.5rem, 70rem); }
+      .handoff { grid-template-columns: minmax(0, 1fr); }
+      .handoff .flow { flex-direction: row; min-height: 2.25rem; }
+      .handoff .arrow { width: 1px; height: 2.25rem; }
+      .handoff .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
+      .graph {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "trainer" "execution" "sandbox" "scoring" "reward";
+      }
+      .execution, .scoring {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .5rem;
+        min-height: 3.5rem;
+      }
+      .execution .flow { flex-direction: row; gap: .5rem; text-align: left; }
+      .execution .arrow, .scoring .arrow { width: 1px; height: 100%; flex: 0 0 1px; }
+      .execution .arrow::after { top: auto; bottom: .09rem; right: -.22rem; transform: rotate(135deg); }
+      .scoring {
+        margin-top: 1rem;
+        padding-block: .5rem;
+        border-top: 1px solid var(--line);
+      }
+      .scoring .flow { justify-content: center; }
+      .scoring .arrow { height: 1rem; }
+      .mobile-scoring-label {
+        display: block;
+        grid-column: 1 / -1;
+        text-align: center;
+        color: var(--reward);
+        font: 700 .7rem/1.35 var(--mono);
+        text-transform: uppercase;
+      }
+      .detail { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    @media (max-width: 30rem) {
+      .lifecycle { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .lifecycle li + li { border-left: 0; }
+      .lifecycle li:nth-child(even) { border-left: 1px solid var(--line); }
+      .lifecycle li:nth-child(n + 3) { border-top: 1px solid var(--line); }
+      .access th, .access td { padding-inline: .4rem; }
+      .access { font-size: .75rem; }
+      .access code { overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead shell">
+    <div class="project"><a href="../README.md">pt-agent-llm</a><span aria-hidden="true">/</span><span>System design</span></div>
+    <a class="spec-link" href="specs/sandboxed-rollout-execution.md">Implementation spec</a>
+  </header>
+
+  <main class="shell">
+    <header class="intro">
+      <h1>Sandboxed rollouts</h1>
+      <p>During agentic GRPO, model-generated commands run inside bubblewrap. The trainer sends final predictions to a separate reward process and receives filtered verdicts.</p>
+    </header>
+
+    <section class="section" aria-labelledby="handoff">
+      <div class="section-heading">
+        <h2 id="handoff">From SFT to GRPO</h2>
+      </div>
+      <div class="surface handoff">
+        <div class="handoff-stage">
+          <h3><a href="../scripts/train_sft.py">Supervised fine-tuning</a></h3>
+          <p>Train a LoRA adapter on labeled examples from the training split, including call and no-call cases. Only target completion tokens contribute to the loss.</p>
+        </div>
+        <div class="flow">
+          <span class="arrow" aria-hidden="true"></span>
+          <span>Default adapter<br><code>outputs/sft</code></span>
+        </div>
+        <div class="handoff-stage">
+          <h3><a href="../scripts/train_grpo.py">GRPO</a></h3>
+          <p>Initialize the policy from the SFT adapter and sample rollouts on complete-call cases. Set <code>sandbox.enabled</code> to <code>true</code> to use the agentic path below.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="architecture">
+      <div class="section-heading">
+        <h2 id="architecture">Trust boundaries</h2>
+        <p>Select a component to see what it controls.</p>
+      </div>
+
+      <figure class="surface" aria-labelledby="architecture">
+        <div class="graph">
+          <a class="node trainer" href="#detail-trainer">
+            <span class="node-label">Trusted · host process</span>
+            <strong class="node-title">Trainer</strong>
+            <span class="node-copy">Policy model, tool supervisor and GRPO update</span>
+          </a>
+
+          <div class="execution" role="group" aria-label="Execution traffic between the trainer and sandbox">
+            <div class="flow"><span class="arrow" aria-hidden="true"></span><span>Command<span class="sr-only"> from trainer to sandbox</span></span></div>
+            <div class="flow"><span class="arrow back" aria-hidden="true"></span><span>Observation<span class="sr-only"> from sandbox to trainer</span></span></div>
+          </div>
+
+          <div class="sandbox">
+            <div class="sandbox-boundary">
+              <a class="node" href="#detail-sandbox">
+                <span class="node-label">Untrusted · Linux namespaces</span>
+                <strong class="node-title">Bubblewrap sandbox</strong>
+                <span class="node-copy">Shell and Python commands · read-only runtime</span>
+                <span class="workspace"><code>/workspace</code> · writable host mount</span>
+              </a>
+            </div>
+            <div class="boundary-notes">
+              <a class="node" href="#detail-blocked">
+                <strong class="node-title">Outside the sandbox</strong>
+                <span class="node-copy">Repository, hidden cases, host home, sibling rollouts and reward pipes. External network blocked by default.</span>
+              </a>
+              <a class="node" href="#detail-kernel">
+                <strong class="node-title">Kernel controls</strong>
+                <span class="node-copy">Namespace isolation, resource limits and timeout cleanup</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="scoring" role="group" aria-label="Scoring traffic between the trainer and reward daemon">
+            <p class="mobile-scoring-label" aria-hidden="true">Trainer ↔ reward daemon</p>
+            <div class="flow"><span class="arrow" aria-hidden="true"></span><span>Case ID + prediction<span class="sr-only"> from trainer to reward daemon</span></span></div>
+            <div class="flow"><span class="arrow back" aria-hidden="true"></span><span>Filtered verdict<span class="sr-only"> from reward daemon to trainer</span></span></div>
+          </div>
+
+          <a class="node reward" href="#detail-reward">
+            <span class="node-label">Trusted · separate process</span>
+            <strong class="node-title">Reward daemon</strong>
+            <span class="node-copy">Hidden cases, scoring and disclosure policy</span>
+          </a>
+        </div>
+
+        <figcaption class="details" aria-live="polite">
+          <article class="detail" id="detail-trainer">
+            <div>
+              <h3>Trainer</h3>
+              <a class="source" href="../pt_agent/train.py"><code>pt_agent/train.py</code></a>
+            </div>
+            <p>The supervisor validates tool calls and keeps file tools scoped to the rollout workspace. Tool observations feed the next model turn. The GRPO mask lets only assistant-generated tokens contribute to the loss.</p>
+          </article>
+          <article class="detail" id="detail-sandbox">
+            <div>
+              <h3>Bubblewrap sandbox</h3>
+              <a class="source" href="../pt_agent/sandbox.py"><code>pt_agent/sandbox.py</code></a>
+            </div>
+            <p>Each shell or Python call starts a fresh child. Calls in the same rollout share <code>/workspace</code>, the only writable host mount. Temporary scratch files stay inside the child namespace.</p>
+          </article>
+          <article class="detail" id="detail-blocked">
+            <div>
+              <h3>Outside the sandbox</h3>
+              <a class="source" href="specs/sandboxed-rollout-execution.md#filesystem-policy">Filesystem policy</a>
+            </div>
+            <p>The mount namespace omits the repository, scoring code, hidden cases, host home and other rollouts. The child inherits no reward pipes. The default network namespace has no route to external services.</p>
+          </article>
+          <article class="detail" id="detail-kernel">
+            <div>
+              <h3>Kernel controls</h3>
+              <a class="source" href="../pt_agent/sandbox.py"><code>pt_agent/sandbox.py</code></a>
+            </div>
+            <p>Linux namespaces isolate filesystem, process and network views. Resource limits guard against runaway work, and timed-out commands are killed as a process group. A missing or unusable bubblewrap stops the rollout.</p>
+          </article>
+          <article class="detail" id="detail-reward">
+            <div>
+              <h3>Reward daemon</h3>
+              <a class="source" href="../pt_agent/rewardd.py"><code>pt_agent/rewardd.py</code></a>
+            </div>
+            <p>The trainer exchanges requests and responses over pipes with a per-run nonce. In the default <code>reward_only</code> mode, the response carries pass/fail, a scalar reward and a generic reason code. Reference values stay with the scorer.</p>
+          </article>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="section" aria-labelledby="lifecycle">
+      <div class="section-heading">
+        <h2 id="lifecycle">Rollout lifecycle</h2>
+      </div>
+      <ol class="lifecycle surface" role="list">
+        <li><strong>Open workspace</strong><p>Create a private directory for the sample.</p></li>
+        <li><strong>Check isolation</strong><p>Verify namespace and runtime access.</p></li>
+        <li><strong>Run tool loop</strong><p>Feed observations back to the policy for up to four tool calls by default.</p></li>
+        <li><strong>Delete workspace</strong><p>Close the sandbox and remove the sample directory.</p></li>
+        <li><strong>Score prediction</strong><p>Send the parsed answer to the reward daemon.</p></li>
+        <li><strong>Update policy</strong><p>Compute group advantages and apply the token mask.</p></li>
+      </ol>
+    </section>
+
+    <section class="section" aria-labelledby="reach">
+      <div class="section-heading">
+        <h2 id="reach">Access by component</h2>
+        <p>Default agentic rollout configuration</p>
+      </div>
+      <div class="surface">
+        <table class="access" aria-labelledby="reach" aria-describedby="access-note">
+          <thead>
+            <tr><th scope="col">Resource</th><th scope="col">Trainer</th><th scope="col">Reward daemon</th><th scope="col">Sandbox</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Hidden cases</th><td>Host access</td><td>Scores cases</td><td>Absent</td></tr>
+            <tr><th scope="row"><code>scoring.py</code></th><td>Host access</td><td>Runs scorer</td><td>Absent</td></tr>
+            <tr><th scope="row">Rollout files</th><td>Owns directory</td><td>Host access</td><td>Read/write in <code>/workspace</code></td></tr>
+            <tr><th scope="row">Host home</th><td>Host access</td><td>Host access</td><td>Absent</td></tr>
+            <tr><th scope="row">Sibling rollout files</th><td>Host access</td><td>Host access</td><td>Absent</td></tr>
+            <tr><th scope="row">External network</th><td>Host network</td><td>Host network</td><td>No route</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" id="access-note">Both trusted processes have host permissions. The reward daemon listens on no socket and has no sandbox workspace mount.</p>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <span>Recorded Linux run (<code>5f0d1f8</code>) · 82 tests passed · 61 subtests passed · 0 skipped</span>
+    <a href="specs/sandboxed-rollout-execution.md#verification">Verification details</a>
+  </footer>
+
+  <script>
+    const nodes = [...document.querySelectorAll(".graph .node")];
+    const panels = nodes.map(node => document.getElementById(node.hash.slice(1)));
+
+    function showDetail() {
+      const active = nodes.find(node => node.hash === location.hash) || nodes[0];
+      nodes.forEach((node, index) => {
+        const selected = node === active;
+        if (selected) {
+          node.setAttribute("aria-current", "true");
+        } else {
+          node.removeAttribute("aria-current");
+        }
+        panels[index].hidden = !selected;
+      });
+    }
+
+    nodes.forEach(node => {
+      node.addEventListener("click", event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        history.replaceState(null, "", node.hash);
+        showDetail();
+        document.querySelector(node.hash).scrollIntoView({ block: "nearest" });
+      });
+    });
+    window.addEventListener("hashchange", showDetail);
+    showDetail();
+  </script>
+</body>
+</html>

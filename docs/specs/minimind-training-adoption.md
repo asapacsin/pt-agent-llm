@@ -1,6 +1,6 @@
 # Spec: adopting training-loop features from minimind
 
-Status: phases 1 and 2 are implemented. The phase 3 options are implemented and off by default; none has been evaluated on Qwen3-4B.
+Status: phases 1 and 2 are implemented. The phase 3 options are implemented and off by default; none has been evaluated on Qwen3-4B. The one item deferred to its own spec — multi-turn rollout with tool-output masking — is now specified and implemented in [sandboxed-rollout-execution.md](sandboxed-rollout-execution.md), off behind `sandbox.enabled`.
 Source reviewed: [jingyaogong/minimind](https://github.com/jingyaogong/minimind) at commit `6c774d858ac7069e89c45c9968420438df8d0bb8` (Apache-2.0).
 
 ## Verdict
@@ -39,7 +39,7 @@ In addition, `batch_size`, `logging_steps` and `save_steps` were set in `configs
 | KL penalty against the starting policy | `train_grpo.py:97-98, 126-127` | Adopt, phase 3 |
 | Partial-credit reward | `train_agent.py:189-237` | Adapt as an ablation, phase 3 |
 | CISPO loss | `train_grpo.py:129-131` | Defer: see 3.3 |
-| Multi-turn rollout with tool-output masking | `train_agent.py:96-157` | Defer: see "Later" |
+| Multi-turn rollout with tool-output masking | `train_agent.py:96-157` | Adopted: see [sandboxed-rollout-execution.md](sandboxed-rollout-execution.md) |
 
 ## Phase 1: make the RL loop correct
 
@@ -142,7 +142,9 @@ The first two are covered by the test suite. The third needs a GPU and the indep
 
 ## Later: multi-turn agent training
 
-`train_agent.py` is the most relevant part of minimind if the project moves on to booking, tool errors and recovery. The ideas to reuse are keeping sampled token IDs across turns instead of re-tokenizing them, masking tool output out of the loss, penalizing unfinished episodes, and capping turns. That needs a simulator and a multi-turn evaluation contract first, so it gets its own spec.
+`train_agent.py` is the most relevant part of minimind if the project moves on to booking, tool errors and recovery. The ideas to reuse were keeping sampled token IDs across turns instead of re-tokenizing them, masking tool output out of the loss, penalizing unfinished episodes, and capping turns. Three of the four are in place — IDs are kept across turns, observations are masked out of the gradient, and turns are capped by `sandbox.max_tool_steps` — and execution is isolated rather than simulated: see [sandboxed-rollout-execution.md](sandboxed-rollout-execution.md), which replaces the local simulator with a sandbox and a trusted reward daemon. Unfinished episodes get no separate penalty term; truncation is reported as `truncation_rate`, and an episode that never calls `search_hotel` earns reward 0, which is what the strict reward already gave it.
+
+Still open before an agentic result can be reported: the tools are only shell and file access, so nothing exercises a booking flow that fails and recovers; `eval/` defines a single-turn contract, so no multi-turn outcome is scorable yet; and nothing has been measured with `sandbox.enabled: true` on Linux.
 
 ## Order and licensing
 

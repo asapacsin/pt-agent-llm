@@ -1,0 +1,2 @@
+# setup_sandbox.sh runs under the target machine's bash; a CRLF checkout breaks its shebang.
+*.sh text eol=lf

@@ -37,7 +37,7 @@ The full experiment targets 1,600 valid searches and 400 controls for training, 
 
 ## Training branches
 
-All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. Its loss covers tokens up to and including the first EOS, averaged per completion. The simulator is local parsing and scoring code; it does not execute a hotel search.
+All data, model generation and training stay in the Python process. No model-serving port or network service is used. Training is a small custom PyTorch loop with PEFT adapters: SFT uses completion-only labels; DPO uses model mistakes on training examples and the frozen SFT policy as its reference; SimPO uses the same mined pairs with length-normalized sequence scores; GRPO samples four completions and uses strict exact-call reward, skipping zero-variance groups. Its loss covers tokens up to and including the first EOS, averaged per completion. The simulator is local parsing and scoring code; it does not execute a hotel search. Model-chosen tool commands execute only under the sandbox described in Sandboxed agent rollouts, which is off by default.
 
 ```bash
 python scripts/train_sft.py --config configs/experiment.yaml
@@ -88,6 +88,30 @@ python scripts/compare_results.py --config configs/experiment.yaml --split valid
 ```
 
 Check the no-call rows as well as overall accuracy: GRPO never trains on no-call requests, so it can start calling when it should not.
+
+### Sandboxed agent rollouts
+
+Setting `sandbox.enabled: true` makes GRPO rollouts agentic: the model can call `run_shell`, `run_python`, `write_file`, `read_file` and `list_files`, and every call runs inside a [bubblewrap](https://github.com/containers/bubblewrap) namespace with only its own workspace writable, no network and no view of the repository. The hidden cases, reference answers and reward function belong to a separate trusted process that the rollout cannot reach, and only a disclosure-filtered verdict comes back to the training loop. Prompt instructions enforce none of this; the mount namespace does.
+
+This needs Linux with `bubblewrap` installed and does not use Docker. On a host where `bwrap` is missing or cannot create a user namespace, `sandbox.enabled: true` stops at startup instead of falling back to unsandboxed execution, because a silent fallback would produce plausible-looking training results from an unprotected loop. One command provisions and proves the whole chain on a fresh machine:
+
+```bash
+bash scripts/setup_sandbox.sh --install --python --preflight --verify
+```
+
+It installs bubblewrap through `apt`/`dnf`/`yum`/`apk`/`pacman`, runs a namespace probe and only then lifts the two kernel settings distros use to confine unprivileged user namespaces (`kernel.unprivileged_userns_clone` on Debian, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04 — nothing is written when the probe already passes, and a root trainer needs neither), builds a venv with the `train` and `dev` extras plus the pilot dataset, opens a real sandbox to check that a command executes and the reward function is unreachable, and finally runs the suite and **fails if any escape probe was skipped**. Add `--cpu-torch` for a machine without a GPU, `--persist` to survive a reboot, `--yes` to be non-interactive. The CI job runs this same script in two steps — `--install --python --preflight --demo`, then `--verify` — so the path you take locally is the path CI takes, and there is one copy of the gate rather than two.
+
+To go from provisioning to one real agentic rollout sequence, `--enable --demo --run` flips `sandbox.enabled` in the config (keeping a `.bak`), writes `configs/sandbox-smoke.yaml` with a two-step budget over four prompts, and runs it — plumbing evidence, not a result. GRPO starts from `outputs/sft`, so `python scripts/train_sft.py --config configs/experiment.yaml` has to have run once; `--demo` reports that prerequisite and `--run` stops rather than failing inside PEFT. A number worth reporting additionally needs the independently authored datasets (`python scripts/prepare_data.py --require-full`) — the checked-in pilot is 30 scenarios.
+
+Confirm the chain on its own with:
+
+```bash
+python scripts/check_sandbox.py --config configs/experiment.yaml
+```
+
+A managed container platform (Cloud Run, Fly, unprivileged Kubernetes, Lambda) usually forbids `CLONE_NEWUSER` outright, so the probe will not pass there and the sandbox refuses to run; a plain VM or dedicated instance is what this needs.
+
+The escape probes in `tests/test_sandbox.py` run only where `bwrap` exists, so on any other host the suite is green having proved nothing about the sandbox; `--verify` is what turns that around. See the [system design graph](docs/system-design.html) and the [sandbox specification](docs/specs/sandboxed-rollout-execution.md).
 
 ### Keeping comparisons fair
 
